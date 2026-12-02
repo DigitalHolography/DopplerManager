@@ -423,6 +423,8 @@ def apply_dark_theme() -> None:
         }
 
         .dm-status-complete {
+            white-space: normal;
+            overflow-wrap: anywhere;
             background: rgba(34, 197, 94, 0.18);
             border-color: rgba(34, 197, 94, 0.38);
             color: #86efac;

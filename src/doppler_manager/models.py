@@ -135,8 +135,16 @@ class AcquisitionResult:
         }
         for stage in STAGE_ORDER:
             result = self.stages.get(stage)
-            row[f"{stage}_status"] = result.status if result else "unknown"
-            row[f"{stage}_label"] = STATUS_LABELS.get(result.status, result.status) if result else "Unknown"
+            status = result.status if result else "unknown"
+            label = STATUS_LABELS.get(status, status)
+            if result and status == "complete" and result.h5_files:
+                # The scanner lists the expected output first.
+                output_versions = result.app_versions.get(result.h5_files[0].name, {})
+                version = output_versions.get(f"{stage.upper()}_version")
+                if version is not None and (version_text := str(version).strip()):
+                    label = f"{label} with {version_text}"
+            row[f"{stage}_status"] = status
+            row[f"{stage}_label"] = label
             row[f"{stage}_h5_count"] = len(result.h5_files) if result else 0
         return row
 

@@ -295,7 +295,7 @@ def render_overview_table(frame: pd.DataFrame) -> None:
             [
                 "<tr>",
                 _plain_cell(row["acquisition"], class_name="dm-acquisition-cell"),
-                *[_status_cell(row[f"{stage}_status"]) for stage in STAGE_ORDER],
+                *[_status_cell(row[f"{stage}_status"], row[f"{stage}_label"]) for stage in STAGE_ORDER],
                 _count_cell(row["warnings"], warning_messages),
                 _count_cell(row["errors"]),
                 _presence_cell(row["source_holo"]),
@@ -438,10 +438,8 @@ def _plain_cell(value: object, class_name: str = "") -> str:
     return f"<td{class_attr}>{html.escape(str(value))}</td>"
 
 
-def _status_cell(status: object) -> str:
-    status_key = str(status)
-    status_class = status_key.replace("_", "-")
-    label = status_text(status_key)
+def _status_cell(status: str, label: str) -> str:
+    status_class = status.replace("_", "-")
     return (
         "<td>"
         f'<span class="dm-status-pill dm-status-{status_class}">{html.escape(label)}</span>'

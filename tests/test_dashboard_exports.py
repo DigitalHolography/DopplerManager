@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from unittest.mock import Mock
 
 import pandas as pd
 
@@ -9,6 +10,7 @@ from doppler_manager.models import AcquisitionResult, FileRef, STAGE_LABELS, STA
 from doppler_manager.ui.dashboard import (
     build_missing_holo_lists_zip,
     missing_holo_paths_by_stage,
+    render_overview_table,
     scanned_holo_paths,
     _count_cell,
 )
@@ -123,3 +125,31 @@ def test_warning_count_hover_escapes_warning_text() -> None:
     assert "dm-count-tooltip" in html
     assert "- Missing &quot;raw&quot; file &lt;check&gt;" in html
     assert "dm-warning-details-row" not in html
+
+
+def test_overview_table_shows_each_complete_stages_output_version(monkeypatch) -> None:
+    acquisition = _acquisition("a", r"C:\data\a.holo", {})
+    versions = {"hd": "py0.2.0", "dv": "1.7.2", "ef": "0.11.3", "ae": "1.2.0<dev>"}
+    metadata = {f"{stage.upper()}_version": version for stage, version in versions.items()}
+    for stage, result in acquisition.stages.items():
+        output = FileRef("output.h5", "output.h5", 1, 0, "h5")
+        result.h5_files = [output, FileRef("other.h5", "other.h5", 1, 1, "h5")]
+        result.app_versions = {
+            "other.h5": {f"{stage.upper()}_version": "other-version"},
+            output.name: metadata,
+        }
+
+    incomplete = _acquisition("b", r"C:\data\b.holo", {"dv": "warning"})
+    incomplete.stages["dv"].h5_files = acquisition.stages["dv"].h5_files
+    incomplete.stages["dv"].app_versions = acquisition.stages["dv"].app_versions
+    markdown = Mock()
+    monkeypatch.setattr("doppler_manager.ui.dashboard.st.markdown", markdown)
+
+    render_overview_table(pd.DataFrame([acquisition.to_row(), incomplete.to_row()]))
+
+    table = markdown.call_args.args[0]
+    for version in ("py0.2.0", "1.7.2", "0.11.3", "1.2.0&lt;dev&gt;"):
+        assert table.count(f'dm-status-complete">Complete with {version}</span>') == 1
+    assert 'dm-status-complete">Complete</span>' in table
+    assert 'dm-status-warning">Needs review</span>' in table
+    assert "other-version" not in table
