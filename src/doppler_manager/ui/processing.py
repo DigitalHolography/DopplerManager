@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -13,9 +14,7 @@ from doppler_manager.logs import log_manager
 from doppler_manager.models import AcquisitionResult, ScanResult
 from doppler_manager.processing import (
     PROCESSING_STAGES,
-    available_pipelines_for_stage,
     build_processing_jobs,
-    default_pipelines_for_stage,
     discover_angioeye_postprocesses,
     discover_processing_pipelines,
     proposed_angioeye_postprocesses,
@@ -237,8 +236,6 @@ def _render_launch_config(
         only_incomplete_stages=only_incomplete_stages,
     )
     (
-        selected_eyeflow_pipelines,
-        selected_angioeye_pipelines,
         selected_angioeye_postprocesses,
         config_files,
         invalid_configs,
@@ -247,6 +244,7 @@ def _render_launch_config(
     ) = _render_processing_options(
         selected_acquisitions,
         selected_stages,
+        runnable_stages,
     )
     tool_stages = list(runnable_stages)
     if selected_angioeye_postprocesses and "ae" not in tool_stages:
@@ -271,8 +269,6 @@ def _render_launch_config(
         and (runnable_stages or selected_angioeye_postprocesses)
         and invalid_configs.isdisjoint(tool_stages)
         and ("hd" not in runnable_stages or config_files["hd"])
-        and ("ef" not in runnable_stages or selected_eyeflow_pipelines)
-        and ("ae" not in runnable_stages or selected_angioeye_pipelines)
     )
     no_incomplete_selected_scope = bool(
         selected_ids
@@ -314,8 +310,6 @@ def _render_launch_config(
                 hd_settings_path=None,
                 cache_dir=Path(".doppler_cache"),
                 only_incomplete_stages=only_incomplete_stages,
-                eyeflow_pipelines=selected_eyeflow_pipelines,
-                angioeye_pipelines=selected_angioeye_pipelines,
                 angioeye_postprocesses=selected_angioeye_postprocesses,
                 config_files=config_files,
                 angioeye_cohorts=angioeye_cohorts if "ae" in selected_stages else None,
@@ -498,9 +492,8 @@ def _cycle_processing_stage(stage: str) -> None:
 def _render_processing_options(
     selected_acquisitions: list[AcquisitionResult],
     selected_stages: list[str],
+    runnable_stages: list[str],
 ) -> tuple[
-    Optional[tuple[str, ...]],
-    Optional[tuple[str, ...]],
     tuple[str, ...],
     dict[str, dict[str, str]],
     set[str],
@@ -529,7 +522,7 @@ def _render_processing_options(
         if help_clicked:
             _render_processing_info_dialog()
         if not selected_acquisitions:
-            _clear_processing_option_state()
+            st.session_state.pop("angioeye_postprocesses", None)
         hd, dv, ef, ae = st.tabs(list(STAGE_OPTIONS.values()), key="processing_app_config_tabs")
         configs: dict[str, dict[str, str]] = {}
         valid = {}
@@ -538,23 +531,24 @@ def _render_processing_options(
         with dv:
             configs["dv"], valid["dv"] = render_roaming_config("dv")
         with ef:
-            eyeflow_pipelines = (
-                _render_pipeline_selection("ef", selected_stages) if selected_acquisitions else None
-            )
             configs["ef"], valid["ef"] = render_roaming_config("ef")
         with ae:
             cohorts, cohort_error = _render_angioeye_cohort_list(selected_acquisitions)
-            angioeye_pipelines = (
-                _render_pipeline_selection("ae", selected_stages) if selected_acquisitions else None
-            )
-            postprocesses = (
-                _render_postprocess_selection(selected_acquisitions, angioeye_pipelines)
-                if "ae" in selected_stages and selected_acquisitions
-                else ()
-            )
+            postprocess_slot = st.container()
             configs["ae"], valid["ae"] = render_roaming_config("ae")
+            postprocesses = ()
+            if "ae" in selected_stages and selected_acquisitions:
+                configured_pipelines = (
+                    _angioeye_configured_pipelines(configs["ae"])
+                    if "ae" in runnable_stages
+                    else None
+                )
+                with postprocess_slot:
+                    postprocesses = _render_postprocess_selection(
+                        selected_acquisitions, configured_pipelines,
+                    )
     invalid_configs = {stage for stage, is_valid in valid.items() if not is_valid}
-    return eyeflow_pipelines, angioeye_pipelines, postprocesses, configs, invalid_configs, cohorts, cohort_error
+    return postprocesses, configs, invalid_configs, cohorts, cohort_error
 
 
 def _render_angioeye_cohort_list(
@@ -584,17 +578,6 @@ def _render_angioeye_cohort_list(
 @st.dialog("AngioEye cohort assignments required")
 def _render_cohort_required_dialog(reason: str) -> None:
     st.write(reason)
-
-
-def _clear_processing_option_state() -> None:
-    """Drop selections that should not survive an empty acquisition scope."""
-
-    for key in (
-        "ef_pipelines",
-        "ae_pipelines",
-        "angioeye_postprocesses",
-    ):
-        st.session_state.pop(key, None)
 
 
 @st.dialog(
@@ -692,7 +675,7 @@ def _render_processing_descriptor(
 
 def _render_postprocess_selection(
     selected_acquisitions: list[AcquisitionResult],
-    selected_angioeye_pipelines: Optional[tuple[str, ...]],
+    selected_angioeye_pipelines: tuple[str, ...] | None,
 ) -> tuple[str, ...]:
     if not selected_acquisitions:
         st.caption(
@@ -723,28 +706,16 @@ def _render_postprocess_selection(
     return tuple(selected)
 
 
-def _render_pipeline_selection(
-    stage: str,
-    selected_stages: list[str],
-) -> Optional[tuple[str, ...]]:
-    if stage not in selected_stages:
+def _angioeye_configured_pipelines(config: dict[str, str]) -> tuple[str, ...] | None:
+    settings = json.loads(config.get("settings.json", "{}"))
+    visibility = settings.get("postprocess_visibility")
+    if not isinstance(visibility, dict):
+        visibility = settings.get("pipeline_visibility")
+    if not isinstance(visibility, dict):
         return None
 
-    available = list(available_pipelines_for_stage(stage))
-    defaults = [
-        pipeline
-        for pipeline in default_pipelines_for_stage(stage)
-        if pipeline in available
-    ]
-    selected = st.multiselect(
-        f"{STAGE_OPTIONS[stage]} pipelines",
-        available,
-        default=defaults,
-        key=f"{stage}_pipelines",
-    )
-    if not selected:
-        st.warning(f"Select at least one {STAGE_OPTIONS[stage]} pipeline.")
-    return tuple(selected)
+    configured = {name: enabled for name, enabled in visibility.items() if isinstance(enabled, bool)}
+    return tuple(name for name, enabled in configured.items() if enabled) if configured else None
 
 
 def _render_processing_summary() -> None:

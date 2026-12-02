@@ -635,8 +635,10 @@ def test_configured_run_snapshots_files_and_applies_each_stage_mode(tmp_path: Pa
             "h5_schema.json": "{}",
             "output_config.json": "{}",
         },
-        "ef": {"settings.json": '{"input_backend": "auto"}'},
-        "ae": {"settings.json": '{"processing_branch": "ProcessingAlt"}'},
+        "ef": {"settings.json": '{"pipeline_visibility": {"Analysis": true}}'},
+        "ae": {
+            "settings.json": '{"processing_branch": "ProcessingAlt", "pipeline_visibility": {"HTML summary": true}}',
+        },
     }
     arguments = dict(
         hd_settings_path=None,
@@ -655,6 +657,8 @@ def test_configured_run_snapshots_files_and_applies_each_stage_mode(tmp_path: Pa
     assert Path(hd_job.command[-1]).read_text(encoding="utf-8") == configs["hd"]["preset.json"]
     assert dv_job.command[-2:] == ("--config_mode", "default")
     assert ae_job.command[-2:] == ("--processing-branch", "ProcessingAlt")
+    assert "--pipelines" not in ef_job.command
+    assert "--pipelines" not in ae_job.command
     assert ef_job.appdata_dir == ae_job.appdata_dir == dv_job.appdata_dir
     appdata = dv_job.appdata_dir
     assert appdata is not None
@@ -670,6 +674,14 @@ def test_configured_run_snapshots_files_and_applies_each_stage_mode(tmp_path: Pa
     assert run_single_job(replace(dv_job, command=(sys.executable, "-c", probe_code)), lines.append).succeeded
     assert lines == ['{"default": false}']
 
+    for job, label in ((ef_job, "EF"), (ae_job, "AE")):
+        old_output = Path(first.acquisition_dir.path) / f"first_{label}" / "h5" / f"first_{label}.h5"
+        _write(old_output, b"existing output")
+        failed_job = replace(job, command=(sys.executable, "-c", "raise SystemExit(1)"))
+        result, = run_processing_jobs([failed_job], lines.append)
+        assert not result.succeeded
+        assert old_output.read_bytes() == b"existing output"
+
     configs["dv"]["default_DV_params.json"] = "{}"
     new_job, = build_processing_jobs([second], ["second"], ["dv"], **arguments)
     assert new_job.appdata_dir != appdata
@@ -679,6 +691,7 @@ def test_configured_run_snapshots_files_and_applies_each_stage_mode(tmp_path: Pa
 
 def test_angioeye_cohort_run_groups_inputs_and_installs_acquisition_results(tmp_path, monkeypatch):
     monkeypatch.setenv("DM_ANGIOEYE_COMMAND", "ae-command")
+    monkeypatch.setenv("ANGIOEYE_VERSION", "1.24.0")
     first = _acquisition(tmp_path, "first")
     second = _acquisition(tmp_path, "second")
     acquisitions = [first, second]
@@ -689,12 +702,16 @@ def test_angioeye_cohort_run_groups_inputs_and_installs_acquisition_results(tmp_
     with pytest.raises(ValueError, match="more than one cohort"):
         resolve_angioeye_cohorts(acquisitions, "[Controls]\nfirst\n[Patients]\nfirst\nsecond\n")
 
+    settings = '{"pipeline_visibility": {"Pipeline Metrics Manifest": true}}'
     job, = build_processing_jobs(
         acquisitions, ["first", "second"], ["ae"], hd_settings_path=None,
         cache_dir=tmp_path / "cache", angioeye_cohorts=assignments,
+        config_files={"ae": {"settings.json": settings}},
     )
     assert job.acquisition_ids == ("first", "second")
     assert job.command[1:3] == ("--data", str(job.cwd / "input"))
+    assert "--pipelines" not in job.command
+    assert (job.appdata_dir / "AngioEye/1.24.0/settings.json").read_text(encoding="utf-8") == settings
     old_result = Path(first.acquisition_dir.path) / "first_AE" / "h5" / "first_AE.h5"
     _write(old_result, b"old result")
     probe = '''

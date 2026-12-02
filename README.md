@@ -77,7 +77,7 @@ The Streamlit application provides three main tabs:
 
 - `Acquisition Index`: filter by acquisition name, global status, missing HD, missing DV, or missing AE; view HD/DV/EF/AE statuses, warnings, errors, `.holo` presence, and acquisition folder presence.
 - `Acquisition Details`: select a filtered acquisition, view status badges, and inspect `Parameters`, `Versions`, and `Media Preview` tabs.
-- `Processing`: select acquisitions and stages to run or rerun, choose HoloDoppler settings, choose EyeFlow/AngioEye pipelines, follow real-time logs, and refresh the scan automatically after processing.
+- `Processing`: select acquisitions and stages to run or rerun, edit application settings, follow real-time logs, and refresh the scan automatically after processing.
 
 The scan bar accepts a typed or pasted path, a folder selected with `Browse`, and dropped paths when the browser provides a usable local path. Scan options control maximum depth, maximum inspected entries, indexed media per stage, and H5 app-version reading. The `Versions` detail tab reads the JSON dictionary stored at `/app_versions/` in each H5 and displays the complete dictionary, including upstream versions recorded by downstream applications. A stale upstream version is shown as a warning on the downstream stage, never as an error. Legacy text version files remain available in the detail view when present. The `Input filter` expander accepts an optional `.txt` filter list. When a filter list is uploaded, each non-empty line is treated as a `.holo` filename, full path, or acquisition ID, and only matching acquisitions are scanned. By default, no filter is applied.
 
@@ -295,10 +295,10 @@ In `Processing` → `Launch config`:
 
 1. Select one or more acquisitions.
 2. Click each stage in `Execution` to cycle through `Skip`, `Run`, and `If needed`. `If needed` skips complete outputs for that stage.
-3. Use the application tabs to review or edit the run configuration. Choose a HoloDoppler settings file and select EyeFlow or AngioEye pipelines for the stages being run.
+3. Use the application tabs to review or edit the run configuration. Choose a HoloDoppler settings file and set `pipeline_visibility` in the EyeFlow and AngioEye `settings.json` files.
 4. Click `Run`. The `Logs` tab opens with live status and output. Use `Export logs` to download the captured output.
 
-Each run gets its own copies of the configuration files. DopplerView uses the run's `default_DV_params.json` when it is available. The pipeline selections in Launch config set which EyeFlow and AngioEye pipelines run.
+Each run gets its own copies of the configuration files. DopplerView uses the run's `default_DV_params.json` when it is available.
 
 The application always enforces this execution order:
 

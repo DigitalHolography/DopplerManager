@@ -10,24 +10,19 @@ from doppler_manager.processing.core.paths import safe_resolve
 
 def build_eyeflow_call(
     holo_path: Path,
-    pipeline_file: Path,
+    pipeline_file: Path | None,
     output_root: Path,
 ) -> tuple[str, ...]:
-    return (
-        *command_prefix_for_stage("ef"),
-        "--data",
-        str(holo_path),
-        "--pipelines",
-        str(pipeline_file),
-        "--output",
-        str(output_root),
-    )
+    command = (*command_prefix_for_stage("ef"), "--data", str(holo_path))
+    if pipeline_file is not None:
+        command += ("--pipelines", str(pipeline_file))
+    return command + ("--output", str(output_root))
 
 
 def build_eyeflow_job(
     acquisition_id: str,
     holo_path: Path,
-    pipeline_file: Path,
+    pipeline_file: Path | None,
     temp_root: Path,
     destination: Path,
 ) -> ProcessingJob:
@@ -39,7 +34,9 @@ def build_eyeflow_job(
         description=f"{acquisition_id}: EyeFlow",
         ef_temp_root=temp_root,
         ef_destination=destination,
-        stage_destination=destination,
+        # A settings-driven run can reject the edited settings before producing output.
+        # The installer replaces the previous results once the new output is ready.
+        stage_destination=destination if pipeline_file is not None else None,
     )
 
 

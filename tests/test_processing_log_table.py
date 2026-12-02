@@ -175,7 +175,13 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
 def test_angioeye_requires_a_valid_cohort_upload_before_run(monkeypatch):
     upload = None
     requests = []
+    postprocess_pipeline_choices = []
     file_uploader = processing.st.file_uploader
+    settings = Path(os.environ["APPDATA"]) / "AngioEye" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    original_config = '{"pipeline_visibility": {"analysis": true}}'
+    edited_config = '{"pipeline_visibility": {"analysis": false, "summary": true}}'
+    settings.write_text(original_config, encoding="utf-8")
 
     def pick_file(*args, **kwargs):
         if kwargs.get("key") == "angioeye_cohort_file":
@@ -183,14 +189,18 @@ def test_angioeye_requires_a_valid_cohort_upload_before_run(monkeypatch):
         return file_uploader(*args, **kwargs)
 
     def build_jobs(*args, **kwargs):
-        requests.append(kwargs["angioeye_cohorts"])
+        requests.append(kwargs)
         return []
+
+    def propose_postprocesses(*args, selected_pipelines):
+        postprocess_pipeline_choices.append(selected_pipelines)
+        return ()
 
     monkeypatch.setattr(processing.st, "file_uploader", pick_file)
     monkeypatch.setattr(processing, "missing_default_processing_tools", lambda stages: [])
-    monkeypatch.setattr(processing, "available_pipelines_for_stage", lambda stage: ("analysis",))
-    monkeypatch.setattr(processing, "default_pipelines_for_stage", lambda stage: ("analysis",))
     monkeypatch.setattr(processing, "_cached_angioeye_postprocesses", lambda: ())
+    monkeypatch.setattr(processing, "_cached_processing_pipelines", lambda stage: ())
+    monkeypatch.setattr(processing, "proposed_angioeye_postprocesses", propose_postprocesses)
     monkeypatch.setattr(processing, "build_processing_jobs", build_jobs)
     app = AppTest.from_string('''
 import pandas as pd
@@ -202,7 +212,14 @@ scan = ScanResult(".", [AcquisitionResult("case001")])
 render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambda *_: scan)
 ''').run()
 
+    app.button(key="processing_execution_ef").click().run()
     app.button(key="processing_execution_ae").click().run()
+    assert not app.tabs[3].multiselect
+    assert not app.tabs[4].multiselect
+    assert postprocess_pipeline_choices[-1] == ("analysis",)
+    app.tabs[4].toggle[0].set_value(True).run()
+    app.tabs[4].text_area[0].set_value(edited_config).run()
+    assert postprocess_pipeline_choices[-1] == ("summary",)
     assert app.button(key="processing_execution_ae").label == "AE"
     assert app.button(key="processing_execution_ae").help == "AngioEye · Cohort list required"
     assert not app.button(key="run_processing_button").proto.disabled
@@ -221,11 +238,21 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
     assert app.button(key="processing_execution_ae").help == "AngioEye · Run"
     app.button(key="run_processing_button").click().run()
     assert not app.exception
-    assert requests == [{"case001": "Controls"}]
+    request, = requests
+    assert request["angioeye_cohorts"] == {"case001": "Controls"}
+    assert request["config_files"]["ae"] == {"settings.json": edited_config}
+    assert "eyeflow_pipelines" not in request
+    assert "angioeye_pipelines" not in request
+    assert settings.read_text(encoding="utf-8") == original_config
 
     upload = None
     app.run()
     assert app.button(key="processing_execution_ae").help == "AngioEye · Cohort list required"
+    app.button(key="processing_options_info_button").click().run()
+    assert not app.exception
+    assert app.selectbox(key="processing_info_category").options == [
+        "EyeFlow pipelines", "AngioEye pipelines", "AngioEye postprocesses",
+    ]
 
 
 def test_run_status_survives_log_eviction_and_includes_skips(tmp_path, monkeypatch):

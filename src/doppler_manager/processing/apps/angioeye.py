@@ -32,19 +32,14 @@ def resolve_angioeye_cohorts(acquisitions: list[AcquisitionResult], text: str) -
 
 def build_angioeye_call(
     holo_path: Path,
-    pipeline_file: Path,
+    pipeline_file: Path | None,
     output_root: Path,
     postprocess_file: Path | None = None,
 ) -> tuple[str, ...]:
-    command = (
-        *command_prefix_for_stage("ae"),
-        "--data",
-        str(holo_path),
-        "--pipelines",
-        str(pipeline_file),
-        "--output",
-        str(output_root),
-    )
+    command = (*command_prefix_for_stage("ae"), "--data", str(holo_path))
+    if pipeline_file is not None:
+        command += ("--pipelines", str(pipeline_file))
+    command += ("--output", str(output_root))
     if postprocess_file is not None:
         command += ("--postprocesses", str(postprocess_file))
     return command
@@ -53,7 +48,7 @@ def build_angioeye_call(
 def build_angioeye_job(
     acquisition_id: str,
     holo_path: Path,
-    pipeline_file: Path,
+    pipeline_file: Path | None,
     temp_root: Path,
     destination: Path,
     postprocess_file: Path | None = None,
@@ -71,12 +66,13 @@ def build_angioeye_job(
         description=f"{acquisition_id}: AngioEye",
         ae_temp_root=temp_root,
         ae_destination=destination,
-        stage_destination=destination,
+        # Settings-driven runs replace previous results at installation.
+        stage_destination=destination if pipeline_file is not None else None,
     )
 
 
 def build_angioeye_cohort_job(
-    inputs: Sequence[AngioEyeCohortInput], pipeline_file: Path, cache_dir: Path,
+    inputs: Sequence[AngioEyeCohortInput], pipeline_file: Path | None, cache_dir: Path,
 ) -> ProcessingJob:
     parent = cache_dir / "processing" / "angioeye_cohorts"
     parent.mkdir(parents=True, exist_ok=True)

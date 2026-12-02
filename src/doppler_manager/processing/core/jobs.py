@@ -184,14 +184,19 @@ def build_processing_jobs(
                 f"HoloDoppler settings file not found: {hd_settings_path}"
             )
 
+    # A configured stage reads its own settings unless the caller explicitly
+    # supplies a pipeline list.
+    configured_stages = config_files or {}
     eyeflow_pipeline_file = (
         ensure_eyeflow_pipeline_file(cache_dir, eyeflow_pipelines)
         if "ef" in needed_stage_set
+        and ("ef" not in configured_stages or eyeflow_pipelines is not None)
         else None
     )
     angioeye_pipeline_file = (
         ensure_angioeye_pipeline_file(cache_dir, angioeye_pipelines)
         if "ae" in needed_stage_set
+        and ("ae" not in configured_stages or angioeye_pipelines is not None)
         else None
     )
 
@@ -237,7 +242,6 @@ def build_processing_jobs(
                 require_stage_h5(acquisition, "hd")
             if "dv" not in acquisition_stage_set:
                 require_stage_h5(acquisition, "dv")
-            assert eyeflow_pipeline_file is not None
             temp_root = eyeflow_temp_root(cache_dir, acquisition_id)
             destination = stage_output_dir(acquisition_root, acquisition_id, "ef")
             jobs.append(
@@ -254,7 +258,6 @@ def build_processing_jobs(
             require_file(holo_path, acquisition_id, "source .holo")
             if "ef" not in acquisition_stage_set:
                 require_stage_h5(acquisition, "ef")
-            assert angioeye_pipeline_file is not None
             destination = stage_output_dir(acquisition_root, acquisition_id, "ae")
             if angioeye_cohorts is not None:
                 eyeflow_h5 = (
@@ -286,7 +289,6 @@ def build_processing_jobs(
             )
 
     if cohort_inputs:
-        assert angioeye_pipeline_file is not None
         jobs.append(build_angioeye_cohort_job(cohort_inputs, angioeye_pipeline_file, cache_dir))
 
     if selected_postprocesses:
