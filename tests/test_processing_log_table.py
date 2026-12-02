@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 from doppler_manager.processing.core.models import JobResult, ProcessingJob
 from doppler_manager.processing.execution import session
 from doppler_manager.processing.execution.session import ProcessingRun
-from doppler_manager.ui import processing
+from doppler_manager.ui import processing, processing_queue
 from doppler_manager.ui.processing import (
     _aggregate_processing_status,
     _processing_cell_statuses,
@@ -81,13 +81,15 @@ def test_processing_tabs_launch_runs_and_enable_export_when_output_arrives(tmp_p
     monkeypatch.setattr(processing, "missing_default_processing_tools", lambda stages: [])
     monkeypatch.setattr(processing, "build_processing_jobs", build_jobs)
     monkeypatch.setattr(processing.st, "download_button", capture_download)
-    app = AppTest.from_string('''
+    monkeypatch.setattr(processing_queue, "_QUEUE_COMPONENT", None)
+    app = AppTest.from_string(r'''
 import pandas as pd
-from doppler_manager.models import AcquisitionResult, ScanResult
+from doppler_manager.models import AcquisitionResult, FileRef, ScanResult
 from doppler_manager.scan import ScanOptions
 from doppler_manager.ui.processing import render_processing_tab
 
-scan = ScanResult(".", [AcquisitionResult("a")])
+source = FileRef(r"\\server\DopplerHolography\a.holo", "a.holo", None, None, "holo")
+scan = ScanResult(".", [AcquisitionResult("a", source_holo=source)])
 render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambda *_: scan)
 ''').run()
 
@@ -97,11 +99,21 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
     ]
     assert app.button(key="run_processing_button").label == "Run"
     assert app.button(key="run_processing_button").proto.disabled
+    assert not app.tabs[0].multiselect
+    assert app.multiselect[0].value == ["a"]
     assert not app.tabs[0].get("download_button")
     assert not app.tabs[-1].get("download_button")
     export_button, = app.get("download_button")
     assert export_button.proto.label == "Export logs"
     assert export_button.proto.disabled
+    assert app.slider(key="processing_queue_width").value == 380
+    app.slider(key="processing_queue_width").set_value(460).run()
+    assert any("--dm-processing-rail-width:460px" in item.value for item in app.markdown)
+    acquisition_row = app.button(key="processing_queue_file_0")
+    assert acquisition_row.help == r"\\server\DopplerHolography\a.holo"
+    acquisition_row.click().run()
+    assert app.session_state["processing_log_file_filter"] == "a"
+    assert app.session_state["processing_view"] == "Launch config"
 
     assert app.button(key="processing_execution_dv").label == "DV · Skip"
     for mode in ("Run", "If needed", "Skip", "Run"):

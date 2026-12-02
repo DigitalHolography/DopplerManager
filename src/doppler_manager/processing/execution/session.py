@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import traceback
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from threading import Lock, Thread
+from types import MappingProxyType
 from typing import Optional
 
 from doppler_manager.logs import log_manager
@@ -44,9 +45,11 @@ class ProcessingRun:
         selected_file_ids: Sequence[str],
         allowed_apps: Sequence[str],
         log_limit: int = DEFAULT_LOG_LIMIT,
+        selected_file_paths: Mapping[str, str] | None = None,
     ) -> None:
         self.jobs = tuple(jobs)
         self.selected_file_ids = tuple(str(file_id) for file_id in selected_file_ids)
+        self.selected_file_paths = MappingProxyType(dict(selected_file_paths or {}))
         self.allowed_apps = tuple(str(app) for app in allowed_apps)
         self._logs: deque[dict[str, object]] = deque(maxlen=log_limit)
         self._lock = Lock()

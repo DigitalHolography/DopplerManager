@@ -22,9 +22,16 @@ from doppler_manager.processing import (
     missing_default_processing_tools,
     needed_processing_stages,
 )
-from doppler_manager.processing.execution.session import ProcessingRun
+from doppler_manager.processing.execution.session import ProcessingRun, ProcessingRunSnapshot
 from doppler_manager.scan import ScanOptions
 from doppler_manager.ui.processing_config import render_holodoppler_config, render_roaming_config
+from doppler_manager.ui.processing_queue import (
+    DEFAULT_QUEUE_WIDTH,
+    QUEUE_WIDTH_KEY,
+    ProcessingQueueRow,
+    render_processing_queue,
+    render_queue_width_control,
+)
 
 
 STAGE_OPTIONS = {
@@ -44,6 +51,7 @@ PROCESSING_RUN_FINALIZED_KEY = "processing_run_finalized"
 PROCESSING_CURRENT_SCAN_CONTEXT_KEY = "processing_current_scan_context"
 PROCESSING_LOG_ALL_FILES = "All files"
 PROCESSING_LOG_ALL_APPS = "All apps"
+PROCESSING_LOG_FILE_FILTER_KEY = "processing_log_file_filter"
 PROCESSING_LOG_MANAGER_APP = "DopplerManager"
 PROCESSING_VIEW_KEY = "processing_view"
 PROCESSING_OPEN_LOGS_KEY = "processing_open_logs"
@@ -74,19 +82,9 @@ def _cached_processing_pipelines(stage: str) -> tuple[Any, ...]:
     return discover_processing_pipelines(stage)
 
 
-def _render_processing_run_contents() -> None:
-    run = st.session_state.get(PROCESSING_RUN_KEY)
-    if not isinstance(run, ProcessingRun):
-        return
-
+def _render_processing_run_contents(run: ProcessingRun, queue_paths: dict[str, str]) -> None:
     snapshot = run.snapshot()
-    _render_processing_log_view(
-        list(run.selected_file_ids),
-        [],
-        allowed_apps=run.allowed_apps,
-        entries=snapshot.log_entries,
-        cell_statuses=_processing_cell_statuses(run, snapshot.job_statuses),
-    )
+    _render_processing_run_logs(run, snapshot, queue_paths)
 
     if snapshot.status in {"pending", "running"}:
         st.info(
@@ -105,6 +103,29 @@ _render_processing_run_fragment = (
 )
 
 
+def _render_processing_queue_rows(
+    paths: dict[str, str], run: ProcessingRun | None,
+) -> None:
+    file_statuses: dict[str, list[str]] = {}
+    if run is not None:
+        cells = _processing_cell_statuses(run, run.snapshot().job_statuses)
+        for (file_id, _app), statuses in cells.items():
+            if file_id in paths and _matches_run_path(run, file_id, paths):
+                file_statuses.setdefault(file_id, []).extend(statuses)
+    rows = [
+        ProcessingQueueRow(file_id, path, _aggregate_processing_status(file_statuses.get(file_id, [])))
+        for file_id, path in paths.items()
+    ]
+    render_processing_queue(
+        rows,
+        st.session_state.get(PROCESSING_LOG_FILE_FILTER_KEY, PROCESSING_LOG_ALL_FILES),
+        _select_processing_logs,
+    )
+
+
+_render_processing_queue_fragment = st.fragment(run_every="1s")(_render_processing_queue_rows)
+
+
 def render_processing_tab(
     scan_result: ScanResult,
     filtered: pd.DataFrame,
@@ -116,9 +137,10 @@ def render_processing_tab(
         root_input,
         scan_options,
     )
-    processing_run = st.session_state.get(PROCESSING_RUN_KEY)
+    stored_run = st.session_state.get(PROCESSING_RUN_KEY)
+    processing_run = stored_run if isinstance(stored_run, ProcessingRun) else None
     run_is_active = (
-        isinstance(processing_run, ProcessingRun)
+        processing_run is not None
         and not st.session_state.get(PROCESSING_RUN_FINALIZED_KEY, False)
     )
 
@@ -129,59 +151,80 @@ def render_processing_tab(
                 _render_processing_log_export_fragment()
             else:
                 _render_processing_log_export()
+    filtered_ids = filtered["acquisition"].tolist()
+    selected_ids = _render_acquisition_selection(st, filtered_ids)
+    acquisitions_by_id = {item.acquisition_id: item for item in scan_result.acquisitions}
+    selected_acquisitions = [acquisitions_by_id[file_id] for file_id in selected_ids]
+    selected_paths = {item.acquisition_id: _processing_input_path(item) for item in selected_acquisitions}
+    queue_paths = selected_paths
+    if run_is_active and processing_run is not None:
+        queue_paths = {
+            file_id: processing_run.selected_file_paths.get(file_id, selected_paths.get(file_id, file_id))
+            for file_id in processing_run.selected_file_ids
+        }
     launch_feedback = st.empty()
 
     if st.session_state.pop(PROCESSING_OPEN_LOGS_KEY, False):
         st.session_state[PROCESSING_VIEW_KEY] = "Logs"
-    config_tab, logs_tab = st.tabs(
-        ["Launch config", "Logs"], key=PROCESSING_VIEW_KEY, on_change="rerun"
+    width = st.session_state.setdefault(QUEUE_WIDTH_KEY, DEFAULT_QUEUE_WIDTH)
+    st.markdown(
+        f"<style>.st-key-processing_workspace{{--dm-processing-rail-width:{int(width)}px}}</style>",
+        unsafe_allow_html=True,
     )
-    with config_tab:
-        selected_ids, selected_stages = _render_launch_config(
-            scan_result,
-            filtered["acquisition"].tolist(),
-            root_input,
-            scan_options,
-            refresh_scan,
-            run_action,
-            launch_feedback,
-            run_is_active,
+    with st.container(key="processing_workspace"):
+        config_tab, logs_tab = st.tabs(
+            ["Launch config", "Logs"], key=PROCESSING_VIEW_KEY, on_change="rerun"
         )
-    with logs_tab:
-        _render_processing_summary()
-        if isinstance(processing_run, ProcessingRun):
-            _render_processing_run_panel(processing_run)
-        elif _has_processing_output():
-            _render_processing_log_view(selected_ids, selected_stages)
-        else:
-            st.caption("No processing logs yet.")
+        with st.container(key="processing_queue_panel"):
+            render_queue_width_control()
+            if run_is_active:
+                _render_processing_queue_fragment(queue_paths, processing_run)
+            else:
+                _render_processing_queue_rows(queue_paths, processing_run)
+        with config_tab:
+            selected_stages = _render_launch_config(
+                selected_acquisitions,
+                selected_paths,
+                bool(filtered_ids),
+                root_input,
+                scan_options,
+                refresh_scan,
+                run_action,
+                launch_feedback,
+                run_is_active,
+            )
+        with logs_tab:
+            _render_processing_summary()
+            if processing_run is not None:
+                _render_processing_run_panel(processing_run, queue_paths)
+            elif _has_processing_output():
+                _render_processing_log_view(selected_ids, selected_stages)
+            else:
+                st.caption("No processing logs yet.")
+
+
+def _processing_input_path(acquisition: AcquisitionResult) -> str:
+    source = acquisition.source_holo or acquisition.acquisition_dir
+    return source.path if source is not None else acquisition.acquisition_id
 
 
 def _render_launch_config(
-    scan_result: ScanResult,
-    filtered_ids: list[str],
+    selected_acquisitions: list[AcquisitionResult],
+    selected_paths: dict[str, str],
+    has_filtered_acquisitions: bool,
     root_input: str,
     scan_options: ScanOptions,
     refresh_scan,
     run_action,
     launch_feedback,
     run_is_active: bool,
-) -> tuple[list[str], list[str]]:
-    if not filtered_ids:
+) -> list[str]:
+    if not has_filtered_acquisitions:
         run_action.button("Run", type="primary", disabled=True, key="run_processing_button")
         st.warning("No acquisition matches the active filters.")
-        return [], []
-
-    acquisitions_by_id = {
-        acquisition.acquisition_id: acquisition
-        for acquisition in scan_result.acquisitions
-    }
-    selected_ids = _render_acquisition_selection(st, filtered_ids)
+        return []
+    selected_ids = list(selected_paths)
     selected_stages, only_incomplete_stages = _render_processing_scope()
-
-    selected_acquisitions = [
-        acquisitions_by_id[acquisition_id] for acquisition_id in selected_ids
-    ]
 
     runnable_stages = needed_processing_stages(
         selected_acquisitions,
@@ -264,14 +307,15 @@ def _render_launch_config(
         except Exception as exc:  # noqa: BLE001
             log_manager(f"[FAIL] Could not build processing jobs: {exc}\n{traceback.format_exc()}")
             launch_feedback.error(str(exc))
-            return selected_ids, selected_stages
+            return selected_stages
         if not jobs:
             launch_feedback.info("No selected stage needs processing.")
-            return selected_ids, selected_stages
+            return selected_stages
 
         processing_run = ProcessingRun(
             jobs,
             selected_file_ids=selected_ids,
+            selected_file_paths=selected_paths,
             allowed_apps=_processing_app_labels(selected_stages),
             log_limit=LOG_LIMIT,
         )
@@ -288,22 +332,39 @@ def _render_launch_config(
         processing_run.start()
         st.session_state[PROCESSING_OPEN_LOGS_KEY] = True
         st.rerun()
-    return selected_ids, selected_stages
+    return selected_stages
 
 
-def _render_processing_run_panel(run: ProcessingRun) -> None:
+def _render_processing_run_panel(run: ProcessingRun, queue_paths: dict[str, str]) -> None:
     if not st.session_state.get(PROCESSING_RUN_FINALIZED_KEY, False):
-        _render_processing_run_fragment()
+        _render_processing_run_fragment(run, queue_paths)
         return
 
-    snapshot = run.snapshot()
+    _render_processing_run_logs(run, run.snapshot(), queue_paths)
+
+
+def _matches_run_path(run: ProcessingRun, file_id: str, paths: dict[str, str]) -> bool:
+    return (
+        file_id not in paths
+        or file_id not in run.selected_file_paths
+        or run.selected_file_paths[file_id] == paths[file_id]
+    )
+
+
+def _render_processing_run_logs(
+    run: ProcessingRun, snapshot: ProcessingRunSnapshot, queue_paths: dict[str, str],
+) -> None:
+    allowed_files = [
+        file_id for file_id in run.selected_file_ids if _matches_run_path(run, file_id, queue_paths)
+    ]
+    cell_statuses = _processing_cell_statuses(run, snapshot.job_statuses)
     _render_processing_log_view(
-        list(run.selected_file_ids),
+        list(dict.fromkeys((*run.selected_file_ids, *queue_paths))),
         [],
         entries=snapshot.log_entries,
-        allowed_file_ids=list(run.selected_file_ids),
+        allowed_file_ids=allowed_files,
         allowed_apps=run.allowed_apps,
-        cell_statuses=_processing_cell_statuses(run, snapshot.job_statuses),
+        cell_statuses={cell: statuses for cell, statuses in cell_statuses.items() if cell[0] in allowed_files},
     )
 
 
@@ -729,7 +790,7 @@ def _render_log_filters(
     file_options = [PROCESSING_LOG_ALL_FILES, *file_options]
     app_options = [PROCESSING_LOG_ALL_APPS, *app_options]
 
-    file_key = "processing_log_file_filter"
+    file_key = PROCESSING_LOG_FILE_FILTER_KEY
     app_key = "processing_log_app_filter"
     if st.session_state.get(file_key) not in file_options:
         st.session_state[file_key] = file_options[0]
@@ -849,8 +910,8 @@ def _render_log_filters(
     return str(st.session_state[file_key]), str(st.session_state[app_key])
 
 
-def _select_processing_logs(file_id: str, app: str) -> None:
-    st.session_state["processing_log_file_filter"] = file_id
+def _select_processing_logs(file_id: str, app: str = PROCESSING_LOG_ALL_APPS) -> None:
+    st.session_state[PROCESSING_LOG_FILE_FILTER_KEY] = file_id
     st.session_state["processing_log_app_filter"] = app
 
 
