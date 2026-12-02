@@ -22,6 +22,7 @@ from doppler_manager.processing import (
     missing_default_processing_tools,
     needed_processing_stages,
 )
+from doppler_manager.processing.apps.angioeye import resolve_angioeye_cohorts
 from doppler_manager.processing.execution.session import ProcessingRun, ProcessingRunSnapshot
 from doppler_manager.scan import ScanOptions
 from doppler_manager.ui.processing_config import render_holodoppler_config, render_roaming_config
@@ -44,6 +45,7 @@ STAGE_OPTIONS = {
 LOG_LIMIT = 700
 PROCESSING_STAGE_MODES_KEY = "processing_stage_modes"
 STAGE_MODES = {"skip": "Skip", "run": "Run", "needed": "If needed"}
+COHORT_REQUIRED = "Upload an AngioEye cohort list in Application configuration → AngioEye."
 PROCESSING_LOG_ENTRIES_KEY = "processing_log_entries"
 PROCESSING_RUN_KEY = "processing_run"
 PROCESSING_RUN_CONTEXT_KEY = "processing_run_context"
@@ -224,7 +226,10 @@ def _render_launch_config(
         st.warning("No acquisition matches the active filters.")
         return []
     selected_ids = list(selected_paths)
-    selected_stages, only_incomplete_stages = _render_processing_scope()
+    modes = st.session_state.get(PROCESSING_STAGE_MODES_KEY, {})
+    selected_stages = [stage for stage in PROCESSING_STAGES if modes.get(stage, "skip") != "skip"]
+    only_incomplete_stages = {stage for stage in selected_stages if modes[stage] == "needed"}
+    execution_slot = st.container()
 
     runnable_stages = needed_processing_stages(
         selected_acquisitions,
@@ -237,6 +242,8 @@ def _render_launch_config(
         selected_angioeye_postprocesses,
         config_files,
         invalid_configs,
+        angioeye_cohorts,
+        cohort_upload_error,
     ) = _render_processing_options(
         selected_acquisitions,
         selected_stages,
@@ -244,6 +251,11 @@ def _render_launch_config(
     tool_stages = list(runnable_stages)
     if selected_angioeye_postprocesses and "ae" not in tool_stages:
         tool_stages.append("ae")
+    cohort_error = None
+    if (modes.get("ae") == "run" or "ae" in tool_stages) and angioeye_cohorts is None:
+        cohort_error = cohort_upload_error or COHORT_REQUIRED
+    with execution_slot:
+        _render_processing_scope(modes, cohort_required=cohort_error is not None)
     missing_tools = missing_default_processing_tools(tool_stages)
     if missing_tools:
         missing_labels = ", ".join(STAGE_OPTIONS[stage] for stage in missing_tools)
@@ -255,6 +267,7 @@ def _render_launch_config(
     can_run = bool(
         selected_ids
         and not missing_tools
+        and cohort_error is None
         and (runnable_stages or selected_angioeye_postprocesses)
         and invalid_configs.isdisjoint(tool_stages)
         and ("hd" not in runnable_stages or config_files["hd"])
@@ -273,7 +286,7 @@ def _render_launch_config(
         if no_incomplete_selected_scope
         else None
     )
-    if not can_run:
+    if not can_run and cohort_error is None:
         if no_incomplete_selected_scope:
             st.caption(
                 "Selected stages are already complete for the selected acquisitions."
@@ -285,12 +298,14 @@ def _render_launch_config(
     run_clicked = run_action.button(
         "Run",
         type="primary",
-        disabled=not can_run or run_is_active,
+        disabled=run_is_active or (not can_run and cohort_error is None),
         help=run_button_help,
         key="run_processing_button",
     )
 
-    if run_clicked and can_run and not run_is_active:
+    if run_clicked and not run_is_active and cohort_error is not None:
+        _render_cohort_required_dialog(cohort_error)
+    elif run_clicked and can_run and not run_is_active:
         try:
             jobs = build_processing_jobs(
                 selected_acquisitions,
@@ -303,6 +318,7 @@ def _render_launch_config(
                 angioeye_pipelines=selected_angioeye_pipelines,
                 angioeye_postprocesses=selected_angioeye_postprocesses,
                 config_files=config_files,
+                angioeye_cohorts=angioeye_cohorts if "ae" in selected_stages else None,
             )
         except Exception as exc:  # noqa: BLE001
             log_manager(f"[FAIL] Could not build processing jobs: {exc}\n{traceback.format_exc()}")
@@ -436,8 +452,8 @@ def _render_acquisition_selection(container, filtered_ids: list[str]) -> list[st
         return selected_ids
 
 
-def _render_processing_scope() -> tuple[list[str], set[str]]:
-    modes = st.session_state.get(PROCESSING_STAGE_MODES_KEY, {})
+def _render_processing_scope(modes: dict[str, str], *, cohort_required: bool) -> None:
+    legend = {**STAGE_MODES, "cohort": "Cohort list required"}
     with st.container(border=True, key="processing_stage_selection"):
         st.markdown("#### Execution")
         with st.container(key="processing_execution_graph"):
@@ -446,28 +462,31 @@ def _render_processing_scope() -> tuple[list[str], set[str]]:
             )
             for index, stage in enumerate(PROCESSING_STAGES):
                 mode = modes.get(stage, "skip")
+                display_mode = "cohort" if stage == "ae" and cohort_required else mode
                 if index:
                     columns[2 * index - 1].markdown(
                         '<div class="dm-execution-arrow" aria-hidden="true">→</div>',
                         unsafe_allow_html=True,
                     )
-                with columns[2 * index].container(key=f"processing_node_{stage}_{mode}"):
+                with columns[2 * index].container(key=f"processing_node_{stage}_{display_mode}"):
                     st.button(
-                        f"{stage.upper()} · {STAGE_MODES[mode]}",
-                        help=STAGE_OPTIONS[stage],
+                        stage.upper(),
+                        help=f"{STAGE_OPTIONS[stage]} · {legend[display_mode]}",
                         on_click=_cycle_processing_stage,
                         args=(stage,),
                         key=f"processing_execution_{stage}",
                         width="stretch",
                     )
-        st.caption(
-            "Click a stage to cycle through Skip, Run, and If needed. "
-            "If needed includes missing or needs-review outputs."
+        st.markdown(
+            '<div class="dm-execution-legend">'
+            + "".join(
+                f'<span class="dm-execution-legend-{mode}"><i aria-hidden="true">−</i>{label}</span>'
+                for mode, label in legend.items()
+            )
+            + "</div>",
+            unsafe_allow_html=True,
         )
-    return (
-        [stage for stage in PROCESSING_STAGES if modes.get(stage, "skip") != "skip"],
-        {stage for stage in PROCESSING_STAGES if modes.get(stage) == "needed"},
-    )
+        st.caption("Click an app to cycle modes. If needed includes missing or needs-review outputs.")
 
 
 def _cycle_processing_stage(stage: str) -> None:
@@ -485,6 +504,8 @@ def _render_processing_options(
     tuple[str, ...],
     dict[str, dict[str, str]],
     set[str],
+    dict[str, str] | None,
+    str | None,
 ]:
     with st.container(key="processing_options"):
         with st.container(
@@ -522,6 +543,7 @@ def _render_processing_options(
             )
             configs["ef"], valid["ef"] = render_roaming_config("ef")
         with ae:
+            cohorts, cohort_error = _render_angioeye_cohort_list(selected_acquisitions)
             angioeye_pipelines = (
                 _render_pipeline_selection("ae", selected_stages) if selected_acquisitions else None
             )
@@ -532,7 +554,36 @@ def _render_processing_options(
             )
             configs["ae"], valid["ae"] = render_roaming_config("ae")
     invalid_configs = {stage for stage, is_valid in valid.items() if not is_valid}
-    return eyeflow_pipelines, angioeye_pipelines, postprocesses, configs, invalid_configs
+    return eyeflow_pipelines, angioeye_pipelines, postprocesses, configs, invalid_configs, cohorts, cohort_error
+
+
+def _render_angioeye_cohort_list(
+    acquisitions: list[AcquisitionResult],
+) -> tuple[dict[str, str] | None, str | None]:
+    with st.container(width=400):
+        upload = st.file_uploader(
+            "Cohort assignments (.txt)",
+            type=["txt"],
+            key="angioeye_cohort_file",
+            help="Use [cohort name] headings and one acquisition path or name per line, as for the EyeFlow export.",
+        )
+    if upload is None:
+        return None, None
+    try:
+        assignments = resolve_angioeye_cohorts(acquisitions, upload.getvalue().decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        error = "Save the AngioEye cohort list as a UTF-8 text file."
+    except ValueError as exc:
+        error = str(exc)
+    else:
+        return assignments, None
+    st.error(error)
+    return None, error
+
+
+@st.dialog("AngioEye cohort assignments required")
+def _render_cohort_required_dialog(reason: str) -> None:
+    st.write(reason)
 
 
 def _clear_processing_option_state() -> None:
@@ -933,7 +984,7 @@ def _processing_cell_statuses(
         file_ids = (
             run.selected_file_ids
             if job.acquisition_id == "__angioeye_postprocess__"
-            else (job.acquisition_id,)
+            else job.acquisition_ids
         )
         for file_id in file_ids:
             cells.setdefault((file_id, _processing_app_label(job.stage)), []).append(status)

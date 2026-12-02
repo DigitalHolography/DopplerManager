@@ -7,9 +7,14 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Optional
 
+from doppler_manager.exports import valid_cohort_folder
 from doppler_manager.models import AcquisitionResult
 
-from doppler_manager.processing.apps.angioeye import angioeye_temp_root, build_angioeye_job
+from doppler_manager.processing.apps.angioeye import (
+    angioeye_temp_root,
+    build_angioeye_cohort_job,
+    build_angioeye_job,
+)
 from doppler_manager.processing.apps.angioeye_postprocess import (
     build_angioeye_postprocess_job,
 )
@@ -27,9 +32,11 @@ from doppler_manager.processing.config.postprocesses import (
 from doppler_manager.processing.config.run_settings import DOPPLERVIEW_PARAMS, stage_run_settings
 
 from .constants import PROCESSING_STAGES
-from .models import ProcessingJob
+from .models import AngioEyeCohortInput, ProcessingJob
 from .paths import (
     acquisition_dir,
+    expected_eyeflow_h5_path,
+    preferred_stage_h5,
     require_file,
     require_stage_h5,
     safe_resolve,
@@ -97,6 +104,7 @@ def build_processing_jobs(
     angioeye_pipelines: Optional[Sequence[str]] = None,
     angioeye_postprocesses: Optional[Sequence[str]] = None,
     config_files: Mapping[str, Mapping[str, str]] | None = None,
+    angioeye_cohorts: Mapping[str, str] | None = None,
 ) -> list[ProcessingJob]:
     cache_dir = safe_resolve(cache_dir)
     selected_stage_set = set(stages)
@@ -127,6 +135,15 @@ def build_processing_jobs(
         for acquisition_stages in stages_by_acquisition.values()
         for stage in acquisition_stages
     }
+    if angioeye_cohorts is not None:
+        if any(not valid_cohort_folder(name) for name in angioeye_cohorts.values()):
+            raise ValueError("Invalid AngioEye cohort folder name.")
+        unassigned = [
+            file_id for file_id, stages in stages_by_acquisition.items()
+            if "ae" in stages and file_id not in angioeye_cohorts
+        ]
+        if unassigned:
+            raise ValueError(f"Missing AngioEye cohort assignments for {', '.join(unassigned)}.")
 
     selected_postprocesses = tuple(
         str(name).strip()
@@ -179,6 +196,7 @@ def build_processing_jobs(
     )
 
     jobs: list[ProcessingJob] = []
+    cohort_inputs: list[AngioEyeCohortInput] = []
     for acquisition_id in selected_ids:
         acquisition = by_id[acquisition_id]
         acquisition_stage_set = set(stages_by_acquisition[acquisition_id])
@@ -237,8 +255,19 @@ def build_processing_jobs(
             if "ef" not in acquisition_stage_set:
                 require_stage_h5(acquisition, "ef")
             assert angioeye_pipeline_file is not None
-            temp_root = angioeye_temp_root(cache_dir, acquisition_id)
             destination = stage_output_dir(acquisition_root, acquisition_id, "ae")
+            if angioeye_cohorts is not None:
+                eyeflow_h5 = (
+                    expected_eyeflow_h5_path(acquisition_id, acquisition_root)
+                    if "ef" in acquisition_stage_set
+                    else preferred_stage_h5(acquisition, "ef")
+                )
+                cohort_inputs.append(AngioEyeCohortInput(
+                    acquisition_id, angioeye_cohorts[acquisition_id], holo_path, eyeflow_h5, destination,
+                ))
+                continue
+
+            temp_root = angioeye_temp_root(cache_dir, acquisition_id)
             jobs.append(
                 build_angioeye_job(
                     acquisition_id,
@@ -256,6 +285,10 @@ def build_processing_jobs(
                 )
             )
 
+    if cohort_inputs:
+        assert angioeye_pipeline_file is not None
+        jobs.append(build_angioeye_cohort_job(cohort_inputs, angioeye_pipeline_file, cache_dir))
+
     if selected_postprocesses:
         # Single-file postprocesses are already part of the AE pipeline job
         # above. For a batch selection, keep the input method truthful by
@@ -269,7 +302,7 @@ def build_processing_jobs(
             if "ae" not in acquisition_stage_set:
                 require_stage_h5(acquisition, "ae")
             postprocess_inputs.append(holo_path)
-            if "ae" in acquisition_stage_set and len(selected_ids) == 1:
+            if "ae" in acquisition_stage_set and len(selected_ids) == 1 and not cohort_inputs:
                 needs_postprocess_only_job = False
 
         if needs_postprocess_only_job:

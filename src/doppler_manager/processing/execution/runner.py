@@ -15,10 +15,12 @@ from doppler_manager.processing.core.models import JobResult, ProcessingJob
 from doppler_manager.processing.runtimes import runtime_environment
 
 from .outputs import (
+    install_angioeye_cohort_outputs,
     install_angioeye_output,
     install_eyeflow_output,
     job_temp_root,
     prepare_processing_output,
+    stage_angioeye_cohort_inputs,
 )
 
 
@@ -37,7 +39,7 @@ def run_processing_jobs(
         with processing_log(
             job.stage, job.acquisition_id, job.command, job.cwd, on_log
         ) as emit:
-            if job.acquisition_id in failed_acquisitions:
+            if not failed_acquisitions.isdisjoint(job.acquisition_ids):
                 emit(f"[SKIP] {job.description}: upstream stage failed.")
                 if on_job_finished is not None:
                     on_job_finished(job, "skipped")
@@ -49,7 +51,7 @@ def run_processing_jobs(
             except Exception as exc:  # noqa: BLE001
                 result = JobResult(job=job, returncode=1)
                 results.append(result)
-                failed_acquisitions.add(job.acquisition_id)
+                failed_acquisitions.update(job.acquisition_ids)
                 emit(f"[FAIL] Could not prepare {job.description}: {exc}\n{traceback.format_exc()}")
                 if on_job_finished is not None:
                     on_job_finished(job, "failed")
@@ -61,7 +63,10 @@ def run_processing_jobs(
                 if result.succeeded and job.stage == "ef":
                     install_eyeflow_output(job, emit)
                 if result.succeeded and job.stage == "ae":
-                    install_angioeye_output(job, emit)
+                    if job.ae_cohort_inputs:
+                        install_angioeye_cohort_outputs(job, emit)
+                    else:
+                        install_angioeye_output(job, emit)
             except Exception as exc:  # noqa: BLE001
                 emit(f"[FAIL] Could not execute {job.description}: {exc}\n{traceback.format_exc()}")
                 result = JobResult(job=job, returncode=1)
@@ -70,7 +75,7 @@ def run_processing_jobs(
             if result.succeeded:
                 emit(f"[OK] {job.description} exited with code {result.returncode}.")
             else:
-                failed_acquisitions.add(job.acquisition_id)
+                failed_acquisitions.update(job.acquisition_ids)
                 emit(f"[FAIL] {job.description} exited with code {result.returncode}.")
             if on_job_finished is not None:
                 on_job_finished(job, "complete" if result.succeeded else "failed")
@@ -85,6 +90,8 @@ def format_command(command: Sequence[str]) -> str:
 
 
 def run_single_job(job: ProcessingJob, on_log: Callable[[str], None]) -> JobResult:
+    if job.ae_cohort_inputs:
+        stage_angioeye_cohort_inputs(job, on_log)
     temp_root = job_temp_root(job)
     if temp_root is not None:
         if temp_root.exists():

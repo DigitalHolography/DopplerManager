@@ -131,6 +131,7 @@ def build_processing_jobs(
     angioeye_pipelines: Optional[Sequence[str]] = None,
     angioeye_postprocesses: Optional[Sequence[str]] = None,
     config_files: Mapping[str, Mapping[str, str]] | None = None,
+    angioeye_cohorts: Mapping[str, str] | None = None,
 ) -> list[ProcessingJob]:
     _sync_patchable_globals()
     return _jobs.build_processing_jobs(
@@ -145,6 +146,7 @@ def build_processing_jobs(
         angioeye_pipelines=angioeye_pipelines,
         angioeye_postprocesses=angioeye_postprocesses,
         config_files=config_files,
+        angioeye_cohorts=angioeye_cohorts,
     )
 
 

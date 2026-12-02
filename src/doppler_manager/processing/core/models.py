@@ -6,6 +6,15 @@ from typing import Optional
 
 
 @dataclass(frozen=True)
+class AngioEyeCohortInput:
+    acquisition_id: str
+    cohort: str
+    holo_path: Path
+    eyeflow_h5: Path
+    destination: Path
+
+
+@dataclass(frozen=True)
 class ProcessingJob:
     acquisition_id: str
     stage: str
@@ -18,6 +27,11 @@ class ProcessingJob:
     ae_destination: Optional[Path] = None
     stage_destination: Optional[Path] = None
     appdata_dir: Optional[Path] = None
+    ae_cohort_inputs: tuple[AngioEyeCohortInput, ...] = ()
+
+    @property
+    def acquisition_ids(self) -> tuple[str, ...]:
+        return tuple(item.acquisition_id for item in self.ae_cohort_inputs) or (self.acquisition_id,)
 
 
 @dataclass(frozen=True)

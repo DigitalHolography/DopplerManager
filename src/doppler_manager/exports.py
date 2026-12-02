@@ -23,12 +23,7 @@ def parse_cohorts(text: str) -> dict[str, list[str]]:
             continue
         if line.startswith("[") and line.endswith("]"):
             name = line[1:-1].strip()
-            if (
-                not name or name in {".", ".."} or name.endswith((".", " "))
-                or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
-                or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", name)
-                or name.casefold() == "missing_ef.txt"
-            ):
+            if not valid_cohort_folder(name):
                 raise ValueError(f"Line {number}: invalid cohort folder name {name!r}.")
             existing = next((key for key in cohorts if key.casefold() == name.casefold()), name)
             current = cohorts.setdefault(existing, [])
@@ -39,6 +34,15 @@ def parse_cohorts(text: str) -> dict[str, list[str]]:
     if not cohorts or not any(cohorts.values()):
         raise ValueError("Enter at least one [cohort name] header followed by an acquisition path.")
     return cohorts
+
+
+def valid_cohort_folder(name: str) -> bool:
+    return bool(
+        name and name not in {".", ".."} and not name.endswith((".", " "))
+        and not re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+        and not re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", name)
+        and name.casefold() != "missing_ef.txt"
+    )
 
 
 def _path_key(value: str) -> str:
@@ -75,7 +79,9 @@ def build_ef_h5_zip(acquisitions: list[AcquisitionResult]) -> bytes:
     return buffer.getvalue()
 
 
-def build_cohort_ef_zip(acquisitions: list[AcquisitionResult], text: str) -> bytes:
+def match_cohort_entries(
+    acquisitions: list[AcquisitionResult], text: str,
+) -> dict[str, list[tuple[str, int | None]]]:
     cohorts = parse_cohorts(text)
     paths: dict[str, list[int]] = {}
     names: dict[str, list[int]] = {}
@@ -86,6 +92,17 @@ def build_cohort_ef_zip(acquisitions: list[AcquisitionResult], text: str) -> byt
         for alias in aliases:
             paths.setdefault(_path_key(alias), []).append(index)
 
+    matched = {}
+    for cohort, entries in cohorts.items():
+        matched[cohort] = []
+        for entry in entries:
+            matches = set(paths.get(_path_key(entry), names.get(_acquisition_name(entry), [])))
+            matched[cohort].append((entry, matches.pop() if len(matches) == 1 else None))
+    return matched
+
+
+def build_cohort_ef_zip(acquisitions: list[AcquisitionResult], text: str) -> bytes:
+    cohorts = match_cohort_entries(acquisitions, text)
     buffer = io.BytesIO()
     missing = []
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -94,12 +111,10 @@ def build_cohort_ef_zip(acquisitions: list[AcquisitionResult], text: str) -> byt
             archive.writestr(f"{cohort}/", "")
             missing_entries = []
             exported: set[int] = set()
-            for entry in entries:
-                matches = set(paths.get(_path_key(entry), names.get(_acquisition_name(entry), [])))
-                if len(matches) != 1:
+            for entry, index in entries:
+                if index is None:
                     missing_entries.append(entry)
                     continue
-                index = matches.pop()
                 files = ef_h5_files(acquisitions[index])
                 if not files or any(not Path(file.path).is_file() for file in files):
                     missing_entries.append(entry)

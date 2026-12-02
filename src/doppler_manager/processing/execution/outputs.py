@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Optional
 
 from doppler_manager.processing.core.models import ProcessingJob
@@ -91,6 +93,55 @@ def install_angioeye_output(job: ProcessingJob, on_log: Callable[[str], None]) -
 
     shutil.rmtree(job.ae_temp_root, ignore_errors=True)
     on_log(f"[OUTPUT] AngioEye -> {target_h5}")
+
+
+def stage_angioeye_cohort_inputs(job: ProcessingJob, on_log: Callable[[str], None]) -> None:
+    for item in job.ae_cohort_inputs:
+        group = job.cwd / "input" / item.cohort
+        stem = item.holo_path.stem
+        h5_dir = group / stem / f"{stem}_EF" / "h5"
+        h5_dir.mkdir(parents=True, exist_ok=True)
+        # AngioEye uses this filename to locate the companion H5. It reads no raw hologram data.
+        (group / item.holo_path.name).touch()
+        shutil.copy2(item.eyeflow_h5, h5_dir / f"{stem}_EF.h5")
+        on_log(f"[INPUT] {item.cohort}: {item.holo_path} from {item.eyeflow_h5}")
+
+
+def install_angioeye_cohort_outputs(job: ProcessingJob, on_log: Callable[[str], None]) -> None:
+    assert job.ae_temp_root is not None
+    copies = []
+    for item in job.ae_cohort_inputs:
+        stem = item.holo_path.stem
+        generated = job.ae_temp_root / item.cohort / stem / f"{stem}_AE"
+        if not (generated / "h5" / f"{stem}_AE.h5").is_file():
+            raise FileNotFoundError(f"Expected AngioEye cohort result was not created: {generated}")
+        validate_stage_destination(replace(job, acquisition_id=item.acquisition_id), item.destination)
+        copies.append((generated, item.destination))
+
+    for generated, destination in copies:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = Path(mkdtemp(prefix=".angioeye-", dir=destination.parent))
+        staged = temporary / "new"
+        backup = temporary / "previous"
+        try:
+            shutil.copytree(generated, staged)
+            if destination.exists():
+                destination.rename(backup)
+            try:
+                staged.rename(destination)
+            except OSError:
+                if backup.exists():
+                    backup.rename(destination)
+                raise
+            if backup.exists():
+                shutil.rmtree(backup)
+        finally:
+            # Keep the backup available if Windows prevented restoring it.
+            if not backup.exists():
+                shutil.rmtree(temporary, ignore_errors=True)
+        on_log(f"[OUTPUT] AngioEye -> {destination}")
+
+    on_log(f"[OUTPUT] AngioEye cohort reports -> {job.ae_temp_root / 'cohort-results'}")
 
 
 def job_temp_root(job: ProcessingJob) -> Optional[Path]:

@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 from streamlit.testing.v1 import AppTest
 
@@ -115,10 +116,12 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
     assert app.session_state["processing_log_file_filter"] == "a"
     assert app.session_state["processing_view"] == "Launch config"
 
-    assert app.button(key="processing_execution_dv").label == "DV · Skip"
+    assert app.button(key="processing_execution_dv").label == "DV"
+    assert app.button(key="processing_execution_dv").help == "DopplerView · Skip"
     for mode in ("Run", "If needed", "Skip", "Run"):
         app.button(key="processing_execution_dv").click().run()
-        assert app.button(key="processing_execution_dv").label == f"DV · {mode}"
+        assert app.button(key="processing_execution_dv").label == "DV"
+        assert app.button(key="processing_execution_dv").help == f"DopplerView · {mode}"
     assert not app.button(key="run_processing_button").proto.disabled
     assert [code.value for code in app.tabs[2].code] == ['{"original": true}']
     picker = app.tabs[2].pills[0]
@@ -167,6 +170,62 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
     assert app.tabs[-1].success[0].value == "Processing finished successfully."
     assert not app.button(key="run_processing_button").proto.disabled
     assert not app.get("download_button")[0].proto.disabled
+
+
+def test_angioeye_requires_a_valid_cohort_upload_before_run(monkeypatch):
+    upload = None
+    requests = []
+    file_uploader = processing.st.file_uploader
+
+    def pick_file(*args, **kwargs):
+        if kwargs.get("key") == "angioeye_cohort_file":
+            return upload
+        return file_uploader(*args, **kwargs)
+
+    def build_jobs(*args, **kwargs):
+        requests.append(kwargs["angioeye_cohorts"])
+        return []
+
+    monkeypatch.setattr(processing.st, "file_uploader", pick_file)
+    monkeypatch.setattr(processing, "missing_default_processing_tools", lambda stages: [])
+    monkeypatch.setattr(processing, "available_pipelines_for_stage", lambda stage: ("analysis",))
+    monkeypatch.setattr(processing, "default_pipelines_for_stage", lambda stage: ("analysis",))
+    monkeypatch.setattr(processing, "_cached_angioeye_postprocesses", lambda: ())
+    monkeypatch.setattr(processing, "build_processing_jobs", build_jobs)
+    app = AppTest.from_string('''
+import pandas as pd
+from doppler_manager.models import AcquisitionResult, ScanResult
+from doppler_manager.scan import ScanOptions
+from doppler_manager.ui.processing import render_processing_tab
+
+scan = ScanResult(".", [AcquisitionResult("case001")])
+render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambda *_: scan)
+''').run()
+
+    app.button(key="processing_execution_ae").click().run()
+    assert app.button(key="processing_execution_ae").label == "AE"
+    assert app.button(key="processing_execution_ae").help == "AngioEye · Cohort list required"
+    assert not app.button(key="run_processing_button").proto.disabled
+    app.button(key="run_processing_button").click().run()
+    assert not app.exception
+    assert any(processing.COHORT_REQUIRED in item.value for item in app.markdown)
+    assert not requests
+
+    upload = SimpleNamespace(getvalue=lambda: b"[Controls]\ndifferent\n")
+    app.run()
+    assert app.button(key="processing_execution_ae").help == "AngioEye · Cohort list required"
+    assert any("missing assignments for case001" in alert.value for alert in app.error)
+
+    upload = SimpleNamespace(getvalue=lambda: b"[Controls]\ncase001\n")
+    app.run()
+    assert app.button(key="processing_execution_ae").help == "AngioEye · Run"
+    app.button(key="run_processing_button").click().run()
+    assert not app.exception
+    assert requests == [{"case001": "Controls"}]
+
+    upload = None
+    app.run()
+    assert app.button(key="processing_execution_ae").help == "AngioEye · Cohort list required"
 
 
 def test_run_status_survives_log_eviction_and_includes_skips(tmp_path, monkeypatch):

@@ -12,7 +12,8 @@ import doppler_manager._external_cli_runner as external_cli_runner
 import doppler_manager.processing as processing
 import doppler_manager.processing.catalogs as processing_catalogs
 from doppler_manager.processing.config import run_settings
-from doppler_manager.processing.execution.runner import run_single_job
+from doppler_manager.processing.apps.angioeye import resolve_angioeye_cohorts
+from doppler_manager.processing.execution.runner import run_processing_jobs, run_single_job
 from doppler_manager.processing.execution.session import ProcessingRun
 from doppler_manager.models import AcquisitionResult, FileRef, StageResult
 from doppler_manager.processing import (
@@ -674,6 +675,49 @@ def test_configured_run_snapshots_files_and_applies_each_stage_mode(tmp_path: Pa
     assert new_job.appdata_dir != appdata
     assert (appdata / "DopplerView/1.8.1/default_DV_params.json").read_text(encoding="utf-8") == '{"default": false}'
     assert original_config.read_text(encoding="utf-8") == '{"default": true}'
+
+
+def test_angioeye_cohort_run_groups_inputs_and_installs_acquisition_results(tmp_path, monkeypatch):
+    monkeypatch.setenv("DM_ANGIOEYE_COMMAND", "ae-command")
+    first = _acquisition(tmp_path, "first")
+    second = _acquisition(tmp_path, "second")
+    acquisitions = [first, second]
+    assignments = resolve_angioeye_cohorts(
+        acquisitions, f"[Controls]\n{first.source_holo.path}\n[Patients]\nsecond\n",
+    )
+    assert assignments == {"first": "Controls", "second": "Patients"}
+    with pytest.raises(ValueError, match="more than one cohort"):
+        resolve_angioeye_cohorts(acquisitions, "[Controls]\nfirst\n[Patients]\nfirst\nsecond\n")
+
+    job, = build_processing_jobs(
+        acquisitions, ["first", "second"], ["ae"], hd_settings_path=None,
+        cache_dir=tmp_path / "cache", angioeye_cohorts=assignments,
+    )
+    assert job.acquisition_ids == ("first", "second")
+    assert job.command[1:3] == ("--data", str(job.cwd / "input"))
+    old_result = Path(first.acquisition_dir.path) / "first_AE" / "h5" / "first_AE.h5"
+    _write(old_result, b"old result")
+    probe = '''
+from pathlib import Path
+for cohort, name in [("Controls", "first"), ("Patients", "second")]:
+    source = Path("input") / cohort
+    assert (source / f"{name}.holo").stat().st_size == 0
+    assert (source / name / f"{name}_EF" / "h5" / f"{name}_EF.h5").read_bytes() == b"x"
+    output = Path("output") / cohort / name / f"{name}_AE" / "h5" / f"{name}_AE.h5"
+    output.parent.mkdir(parents=True)
+    output.write_bytes(b"new result")
+reports = Path("output/cohort-results")
+reports.mkdir()
+(reports / "report.txt").write_text("group reports")
+'''
+    lines = []
+    result, = run_processing_jobs([replace(job, command=(sys.executable, "-c", probe))], lines.append)
+    assert result.succeeded, lines
+    assert old_result.read_bytes() == b"new result"
+    assert (Path(second.acquisition_dir.path) / "second_AE/h5/second_AE.h5").is_file()
+    assert (job.ae_temp_root / "cohort-results/report.txt").is_file()
+    assert (job.ae_temp_root / "Controls/first/first_AE/h5/first_AE.h5").is_file()
+    assert Path(first.source_holo.path).read_bytes() == b"x"
 
 
 def test_install_angioeye_output_replaces_expected_stage_folder(tmp_path: Path) -> None:

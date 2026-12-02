@@ -143,7 +143,7 @@ class ProcessingRun:
         if job.acquisition_id == "__angioeye_postprocess__":
             file_ids = self.selected_file_ids
         else:
-            file_ids = (job.acquisition_id,)
+            file_ids = job.acquisition_ids
 
         with self._lock:
             self._current_job_index += 1

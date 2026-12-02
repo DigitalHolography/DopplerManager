@@ -1,11 +1,33 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from pathlib import Path
+from tempfile import mkdtemp
 
+from doppler_manager.exports import match_cohort_entries
+from doppler_manager.models import AcquisitionResult
 from doppler_manager.processing.core.commands import command_prefix_for_stage
-from doppler_manager.processing.core.models import ProcessingJob
+from doppler_manager.processing.core.models import AngioEyeCohortInput, ProcessingJob
 from doppler_manager.processing.core.paths import safe_resolve
+
+
+def resolve_angioeye_cohorts(acquisitions: list[AcquisitionResult], text: str) -> dict[str, str]:
+    assignments: dict[str, str] = {}
+    for cohort, entries in match_cohort_entries(acquisitions, text).items():
+        for _entry, index in entries:
+            if index is None:
+                continue
+            file_id = acquisitions[index].acquisition_id
+            if assignments.setdefault(file_id, cohort) != cohort:
+                raise ValueError(f"{file_id} is assigned to more than one cohort.")
+    missing = [item.acquisition_id for item in acquisitions if item.acquisition_id not in assignments]
+    if missing:
+        details = ", ".join(missing[:5])
+        if len(missing) > 5:
+            details += f" and {len(missing) - 5} more"
+        raise ValueError(f"The cohort list is missing assignments for {details}.")
+    return assignments
 
 
 def build_angioeye_call(
@@ -50,6 +72,24 @@ def build_angioeye_job(
         ae_temp_root=temp_root,
         ae_destination=destination,
         stage_destination=destination,
+    )
+
+
+def build_angioeye_cohort_job(
+    inputs: Sequence[AngioEyeCohortInput], pipeline_file: Path, cache_dir: Path,
+) -> ProcessingJob:
+    parent = cache_dir / "processing" / "angioeye_cohorts"
+    parent.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(mkdtemp(prefix="cohorts-", dir=parent))
+    output = run_dir / "output"
+    return ProcessingJob(
+        acquisition_id="__angioeye_cohort__",
+        stage="ae",
+        command=build_angioeye_call(run_dir / "input", pipeline_file, output),
+        cwd=run_dir,
+        description="AngioEye cohort analysis",
+        ae_temp_root=output,
+        ae_cohort_inputs=tuple(inputs),
     )
 
 

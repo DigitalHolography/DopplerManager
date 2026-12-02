@@ -181,16 +181,45 @@ def apply_dark_theme() -> None:
             padding: 0 !important;
         }
 
-        .st-key-processing_execution_graph [class*="st-key-processing_node_"] {
-            --dm-execution-color: #94a3b8;
+        .st-key-processing_stage_selection {
+            --dm-execution-skip: #94a3b8;
+            --dm-execution-run: #86efac;
+            --dm-execution-needed: #c4b5fd;
+            --dm-execution-cohort: #facc15;
         }
 
-        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_run"] {
-            --dm-execution-color: #86efac;
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"],
+        .dm-execution-legend-skip {
+            --dm-execution-color: var(--dm-execution-skip);
         }
 
-        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_needed"] {
-            --dm-execution-color: #c4b5fd;
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_run"],
+        .dm-execution-legend-run {
+            --dm-execution-color: var(--dm-execution-run);
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_needed"],
+        .dm-execution-legend-needed {
+            --dm-execution-color: var(--dm-execution-needed);
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_cohort"],
+        .dm-execution-legend-cohort {
+            --dm-execution-color: var(--dm-execution-cohort);
+        }
+
+        .dm-execution-legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.3rem 1rem;
+            font-size: 0.83rem;
+        }
+
+        .dm-execution-legend i {
+            margin-right: 0.3rem;
+            color: var(--dm-execution-color);
+            font-style: normal;
+            font-weight: 850;
         }
 
         .st-key-processing_execution_graph [class*="st-key-processing_node_"] button {
