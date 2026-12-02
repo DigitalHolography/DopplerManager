@@ -291,14 +291,14 @@ Launching the app again while it is already running reopens the existing local S
 
 ## Run Processing
 
-In the `Processing` tab:
+In `Processing` → `Launch config`:
 
 1. Select one or more acquisitions.
-2. Select the stages to run in `Run or rerun`.
+2. Select the stages to run under `Processing scope`.
 3. Enable `Only missing or needs review` to skip stages that are already `complete`.
 4. If HD is selected, choose a HoloDoppler settings JSON file.
 5. If EF or AE is selected, choose at least one pipeline.
-6. Click `Run Processing`.
+6. Click `Run`. The `Logs` tab opens with live status and output. Use `Export logs` to download the captured output.
 
 The application always enforces this execution order:
 

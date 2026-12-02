@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import html
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
@@ -47,6 +46,8 @@ PROCESSING_CURRENT_SCAN_CONTEXT_KEY = "processing_current_scan_context"
 PROCESSING_LOG_ALL_FILES = "All files"
 PROCESSING_LOG_ALL_APPS = "All apps"
 PROCESSING_LOG_MANAGER_APP = "DopplerManager"
+PROCESSING_VIEW_KEY = "processing_view"
+PROCESSING_OPEN_LOGS_KEY = "processing_open_logs"
 PROCESSING_INFO_OPTIONS = {
     "EyeFlow pipelines": "ef",
     "AngioEye pipelines": "ae",
@@ -90,8 +91,7 @@ def _render_processing_run_contents() -> None:
 
     if snapshot.status in {"pending", "running"}:
         st.info(
-            "Processing is running. Changes to the controls above are saved for "
-            "the next run."
+            "Processing is running. Changes in Launch config apply to the next run."
         )
         return
 
@@ -113,25 +113,65 @@ def render_processing_tab(
     scan_options: ScanOptions,
     refresh_scan,
 ) -> None:
-    st.subheader("Processing")
     st.session_state[PROCESSING_CURRENT_SCAN_CONTEXT_KEY] = _scan_context_key(
         root_input,
         scan_options,
     )
     processing_run = st.session_state.get(PROCESSING_RUN_KEY)
+    run_is_active = (
+        isinstance(processing_run, ProcessingRun)
+        and not st.session_state.get(PROCESSING_RUN_FINALIZED_KEY, False)
+    )
 
-    filtered_ids = filtered["acquisition"].tolist()
-    if not filtered_ids:
-        st.warning("No acquisition matches the active filters.")
+    with st.container(horizontal=True, gap="small"):
+        run_action = st.container(width="content")
+        with st.container(width="content"):
+            if run_is_active:
+                _render_processing_log_export_fragment()
+            else:
+                _render_processing_log_export()
+    launch_feedback = st.empty()
+
+    if st.session_state.pop(PROCESSING_OPEN_LOGS_KEY, False):
+        st.session_state[PROCESSING_VIEW_KEY] = "Logs"
+    config_tab, logs_tab = st.tabs(
+        ["Launch config", "Logs"], key=PROCESSING_VIEW_KEY, on_change="rerun"
+    )
+    with config_tab:
+        selected_ids, selected_stages = _render_launch_config(
+            scan_result,
+            filtered["acquisition"].tolist(),
+            root_input,
+            scan_options,
+            refresh_scan,
+            run_action,
+            launch_feedback,
+            run_is_active,
+        )
+    with logs_tab:
+        _render_processing_summary()
         if isinstance(processing_run, ProcessingRun):
-            if st.session_state.get(PROCESSING_RUN_FINALIZED_KEY, False):
-                _render_processing_summary()
             _render_processing_run_panel(processing_run)
+        elif _has_processing_output():
+            _render_processing_log_view(selected_ids, selected_stages)
         else:
-            _render_processing_summary()
-        if not isinstance(processing_run, ProcessingRun) and _has_processing_output():
-            _render_processing_log_view([], [])
-        return
+            st.caption("No processing logs yet.")
+
+
+def _render_launch_config(
+    scan_result: ScanResult,
+    filtered_ids: list[str],
+    root_input: str,
+    scan_options: ScanOptions,
+    refresh_scan,
+    run_action,
+    launch_feedback,
+    run_is_active: bool,
+) -> tuple[list[str], list[str]]:
+    if not filtered_ids:
+        run_action.button("Run", type="primary", disabled=True, key="run_processing_button")
+        st.warning("No acquisition matches the active filters.")
+        return [], []
 
     acquisitions_by_id = {
         acquisition.acquisition_id: acquisition
@@ -174,10 +214,6 @@ def render_processing_tab(
         and ("ef" not in runnable_stages or selected_eyeflow_pipelines)
         and ("ae" not in runnable_stages or selected_angioeye_pipelines)
     )
-    run_is_active = (
-        isinstance(processing_run, ProcessingRun)
-        and not bool(st.session_state.get(PROCESSING_RUN_FINALIZED_KEY, False))
-    )
     no_incomplete_selected_scope = bool(
         only_incomplete
         and selected_ids
@@ -201,19 +237,13 @@ def render_processing_tab(
                 "Select at least one acquisition and one stage or postprocess. "
                 "HD also needs a settings JSON file."
             )
-    if not run_is_active:
-        _render_processing_summary()
-    if no_incomplete_selected_scope:
-        _render_disabled_run_button(run_button_help)
-        run_clicked = False
-    else:
-        run_clicked = st.button(
-            "Run Processing",
-            type="primary",
-            disabled=not can_run or run_is_active,
-            width="stretch",
-            key="run_processing_button",
-        )
+    run_clicked = run_action.button(
+        "Run",
+        type="primary",
+        disabled=not can_run or run_is_active,
+        help=run_button_help,
+        key="run_processing_button",
+    )
 
     if run_clicked:
         try:
@@ -230,11 +260,11 @@ def render_processing_tab(
             )
         except Exception as exc:  # noqa: BLE001
             log_manager(f"[FAIL] Could not build processing jobs: {exc}\n{traceback.format_exc()}")
-            st.error(str(exc))
-            return
+            launch_feedback.error(str(exc))
+            return selected_ids, selected_stages
         if not jobs:
-            st.info("No selected stage needs processing.")
-            return
+            launch_feedback.info("No selected stage needs processing.")
+            return selected_ids, selected_stages
 
         processing_run = ProcessingRun(
             jobs,
@@ -253,11 +283,9 @@ def render_processing_tab(
         st.session_state.processing_log = []
         st.session_state[PROCESSING_LOG_ENTRIES_KEY] = []
         processing_run.start()
-        _render_processing_run_fragment()
-    elif isinstance(processing_run, ProcessingRun):
-        _render_processing_run_panel(processing_run)
-    elif _has_processing_output():
-        _render_processing_log_view(selected_ids, selected_stages)
+        st.session_state[PROCESSING_OPEN_LOGS_KEY] = True
+        st.rerun()
+    return selected_ids, selected_stages
 
 
 def _render_processing_run_panel(run: ProcessingRun) -> None:
@@ -348,17 +376,6 @@ def _render_processing_scope(container) -> tuple[list[str], bool]:
     with container.container(border=True, key="processing_stage_selection"):
         st.markdown("#### Processing scope")
         return _render_stage_checklist(st)
-
-
-def _render_disabled_run_button(help_text: str | None) -> None:
-    title = html.escape(help_text or "", quote=True)
-    st.markdown(
-        (
-            f'<div class="dm-disabled-run-button" title="{title}" '
-            'role="button" aria-disabled="true">Run Processing</div>'
-        ),
-        unsafe_allow_html=True,
-    )
 
 
 def _render_processing_options(
@@ -702,6 +719,32 @@ def _has_processing_output() -> bool:
         or st.session_state.get("processing_log")
         or st.session_state.get("processing_summary")
     )
+
+
+def _render_processing_log_export() -> None:
+    run = st.session_state.get(PROCESSING_RUN_KEY)
+    entries = _processing_log_entries(
+        run.snapshot().log_entries if isinstance(run, ProcessingRun) else None
+    )
+    lines = []
+    for entry in entries:
+        files = ", ".join(entry["files"])
+        context = f"[{entry['app']}]" + (f" [{files}]" if files else "")
+        lines.append(f"{context} {entry['line']}\n")
+    st.download_button(
+        "Export logs",
+        data="".join(lines),
+        file_name="doppler_manager_processing.log",
+        mime="text/plain",
+        disabled=not entries,
+        on_click="ignore",
+        key="processing_export_logs",
+    )
+
+
+_render_processing_log_export_fragment = st.fragment(run_every="1s")(
+    _render_processing_log_export
+)
 
 
 def _processing_app_labels(stages: list[str]) -> tuple[str, ...]:

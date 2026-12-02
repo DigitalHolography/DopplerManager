@@ -4,7 +4,9 @@ from threading import Event
 from streamlit.testing.v1 import AppTest
 
 from doppler_manager.processing.core.models import JobResult, ProcessingJob
+from doppler_manager.processing.execution import session
 from doppler_manager.processing.execution.session import ProcessingRun
+from doppler_manager.ui import processing
 from doppler_manager.ui.processing import (
     _aggregate_processing_status,
     _processing_cell_statuses,
@@ -42,6 +44,75 @@ _render_processing_log_view(["b", "a"], ["hd", "ef"], entries=entries)
     app.button(key="processing_log_cell_1_2").click().run()
     assert not app.code
     assert "No log entries" in app.caption[0].value
+
+
+def test_processing_tabs_launch_runs_and_enable_export_when_output_arrives(tmp_path, monkeypatch):
+    logged = Event()
+    release = Event()
+    job = ProcessingJob("a", "dv", (), tmp_path, "DopplerView")
+    download_payloads = []
+    download_button = processing.st.download_button
+
+    def execute(jobs, emit, *, on_job, on_job_finished):
+        on_job(job)
+        emit("sample log")
+        logged.set()
+        assert release.wait(5)
+        on_job_finished(job, "complete")
+        return [JobResult(job, 0)]
+
+    def capture_download(label, *, data, **kwargs):
+        download_payloads.append(data)
+        return download_button(label, data=data, **kwargs)
+
+    monkeypatch.setattr(session, "run_processing_jobs", execute)
+    monkeypatch.setattr(processing, "missing_default_processing_tools", lambda stages: [])
+    monkeypatch.setattr(processing, "build_processing_jobs", lambda *args, **kwargs: [job])
+    monkeypatch.setattr(processing.st, "download_button", capture_download)
+    app = AppTest.from_string('''
+import pandas as pd
+from doppler_manager.models import AcquisitionResult, ScanResult
+from doppler_manager.scan import ScanOptions
+from doppler_manager.ui.processing import render_processing_tab
+
+scan = ScanResult(".", [AcquisitionResult("a")])
+render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambda *_: scan)
+''').run()
+
+    assert not app.exception
+    assert [tab.label for tab in app.tabs] == ["Launch config", "Logs"]
+    assert app.button(key="run_processing_button").label == "Run"
+    assert app.button(key="run_processing_button").proto.disabled
+    assert not app.tabs[0].get("download_button")
+    assert not app.tabs[1].get("download_button")
+    export_button, = app.get("download_button")
+    assert export_button.proto.label == "Export logs"
+    assert export_button.proto.disabled
+
+    app.checkbox(key="processing_stage_dv").check().run()
+    assert not app.button(key="run_processing_button").proto.disabled
+
+    try:
+        app.button(key="run_processing_button").click().run()
+        assert not app.exception
+        assert logged.wait(5)
+        app.run()
+        assert not app.exception
+        assert app.session_state["processing_view"] == "Logs"
+        assert app.button(key="run_processing_button").proto.disabled
+        assert not app.get("download_button")[0].proto.disabled
+        assert "sample log" in app.tabs[1].code[0].value
+        assert download_payloads[-1] == "[DopplerView] [a] sample log\n"
+    finally:
+        release.set()
+        run = app.session_state["processing_run"]
+        run._thread.join(5)
+
+    app.run()
+    assert not app.exception
+    assert app.tabs[1].success[0].value == "Processing finished successfully."
+    assert not app.button(key="run_processing_button").proto.disabled
+    assert not app.get("download_button")[0].proto.disabled
 
 
 def test_run_status_survives_log_eviction_and_includes_skips(tmp_path, monkeypatch):

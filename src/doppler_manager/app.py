@@ -63,7 +63,8 @@ def main() -> None:
 
     with st.container(border=True, key="main_mode_tabs"):
         index_tab, detail_tab, processing_tab = st.tabs(
-            ["Acquisition Index", "Acquisition Details", "Processing"]
+            ["Acquisition Index", "Acquisition Details", "Processing"],
+            key="main_mode_navigation",
         )
 
         with index_tab:
