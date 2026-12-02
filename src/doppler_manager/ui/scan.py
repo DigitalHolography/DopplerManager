@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from pathlib import Path
+from threading import Thread
 
 import streamlit as st
 
@@ -15,8 +17,10 @@ DEFAULT_MAX_DEPTH = 8
 DEFAULT_MAX_ENTRIES = 250_000
 DEFAULT_PREVIEW_LIMIT = 80
 SCAN_ROOT_KEY = "scan_root_input"
+SCAN_ROOT_INPUT_VERSION_KEY = "scan_root_input_version"
 SCAN_ROOT_DROP_KEY = "scan_root_drop"
 SCAN_ROOT_DROP_ERROR_KEY = "scan_root_drop_error"
+SCAN_ROOT_BROWSE_RESULT_KEY = "scan_root_browse_result"
 SCAN_ROOT_BROWSE_ERROR_KEY = "scan_root_browse_error"
 SCAN_INPUT_MODE_KEY = "scan_input_mode"
 HOLO_FILTER_UPLOAD_VERSION_KEY = "holo_filter_upload_version"
@@ -30,7 +34,7 @@ _SCAN_ROOT_DROP_HELPER = (
         html='<span data-scan-root-drop-helper="true"></span>',
         js="""
 export default function(component) {
-    const { setTriggerValue } = component;
+    const { data, setTriggerValue } = component;
 
     function firstPayloadLine(value) {
         return String(value || "")
@@ -126,9 +130,7 @@ export default function(component) {
         return "";
     }
 
-    const input =
-        document.querySelector(".st-key-scan_root_input input") ||
-        document.querySelector('input[aria-label="Root path"]');
+    const input = document.querySelector(`.st-key-${data.inputKey} input`);
     if (!input) {
         return;
     }
@@ -192,7 +194,9 @@ export default function(component) {
 
 def render_scan_bar(default_root: Path):
     root_default = str(default_root if default_root.exists() else Path.cwd())
-    st.session_state.setdefault(SCAN_ROOT_KEY, root_default)
+    _apply_browsed_scan_root()
+    root_input_key = _scan_root_input_key()
+    st.session_state.setdefault(root_input_key, root_default)
     st.session_state.setdefault(SCAN_INPUT_MODE_KEY, "browse")
     st.session_state.setdefault(HOLO_FILTER_UPLOAD_VERSION_KEY, 0)
     with st.container():
@@ -201,7 +205,7 @@ def render_scan_bar(default_root: Path):
         list_mode_active = _holo_filter_list_is_active()
         root_input = input_cols[0].text_input(
             "Root path",
-            key=SCAN_ROOT_KEY,
+            key=root_input_key,
             label_visibility="collapsed",
             on_change=_select_scan_root,
             disabled=list_mode_active,
@@ -210,12 +214,17 @@ def render_scan_bar(default_root: Path):
         if not list_mode_active:
             _render_scan_root_drop_helper()
         _render_scan_root_widget_messages(input_cols[0])
-        input_cols[1].button(
-            "Browse",
-            on_click=_browse_scan_root,
-            args=(root_default,),
-            width="stretch",
-        )
+        browse_result = st.session_state.get(SCAN_ROOT_BROWSE_RESULT_KEY)
+        if browse_result is None:
+            input_cols[1].button(
+                "Browse",
+                on_click=_browse_scan_root,
+                args=(root_default,),
+                width="stretch",
+            )
+        else:
+            with input_cols[1]:
+                _render_pending_browse(browse_result)
         input_cols[2].markdown('<div class="dm-scan-or">or</div>', unsafe_allow_html=True)
         holo_filter_ids, holo_filter_entries = _render_holo_filter_upload(input_cols[3])
 
@@ -361,6 +370,7 @@ def _render_scan_root_drop_helper() -> None:
     try:
         _SCAN_ROOT_DROP_HELPER(
             key=SCAN_ROOT_DROP_KEY,
+            data={"inputKey": _scan_root_input_key()},
             height=1,
             on_selected_change=_apply_dropped_scan_root,
             on_error_change=_apply_dropped_scan_root,
@@ -375,7 +385,7 @@ def _apply_dropped_scan_root() -> None:
     selected = _state_value(state, "selected")
     error = _state_value(state, "error")
     if selected:
-        st.session_state[SCAN_ROOT_KEY] = str(selected)
+        st.session_state[_scan_root_input_key()] = str(selected)
         _select_scan_root()
         st.session_state.pop(SCAN_ROOT_DROP_ERROR_KEY, None)
     elif error:
@@ -395,39 +405,82 @@ def _select_holo_filter_list() -> None:
 
 
 def _browse_scan_root(default_root: str) -> None:
-    dialog_root = None
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
+    if SCAN_ROOT_BROWSE_RESULT_KEY in st.session_state:
+        return
+    current_root = str(st.session_state.get(_scan_root_input_key()) or "")
+    result: Future[tuple[str, str]] = Future()
+    st.session_state[SCAN_ROOT_BROWSE_RESULT_KEY] = result
+    Thread(
+        target=_run_folder_picker,
+        args=(result, current_root, default_root),
+        name="scan-root-picker",
+        daemon=True,
+    ).start()
 
-        dialog_root = tk.Tk()
+
+def _run_folder_picker(
+    result: Future[tuple[str, str]], current_root: str, default_root: str
+) -> None:
+    try:
+        initial_dir = _initial_browse_dir(current_root, default_root)
+        selected = _pick_scan_root(initial_dir)
+    except Exception as exc:
+        result.set_result(("", f"Unable to open folder picker: {exc}"))
+    else:
+        result.set_result((selected, ""))
+
+
+def _pick_scan_root(initial_dir: str) -> str:
+    import tkinter as tk
+    from tkinter import filedialog
+
+    dialog_root = tk.Tk()
+    try:
         dialog_root.withdraw()
         dialog_root.attributes("-topmost", True)
         dialog_root.update()
-        selected = filedialog.askdirectory(
+        return filedialog.askdirectory(
+            parent=dialog_root,
             title="Select scan root",
-            initialdir=_initial_browse_dir(default_root),
+            initialdir=initial_dir,
             mustexist=True,
         )
-    except Exception as exc:
-        st.session_state[SCAN_ROOT_BROWSE_ERROR_KEY] = f"Unable to open folder picker: {exc}"
-        return
     finally:
-        if dialog_root is not None:
-            dialog_root.destroy()
+        dialog_root.destroy()
 
+
+@st.fragment(run_every=0.25)
+def _render_pending_browse(result: Future[tuple[str, str]]) -> None:
+    if result.done():
+        st.rerun()
+    st.button("Browse", disabled=True, width="stretch")
+
+
+def _apply_browsed_scan_root() -> None:
+    result = st.session_state.get(SCAN_ROOT_BROWSE_RESULT_KEY)
+    if result is None or not result.done():
+        return
+
+    selected, error = result.result()
     if selected:
-        st.session_state[SCAN_ROOT_KEY] = selected
         _select_scan_root()
+        # A new widget discards any text the browser was still editing.
+        version = int(st.session_state.get(SCAN_ROOT_INPUT_VERSION_KEY, 0))
+        st.session_state[SCAN_ROOT_INPUT_VERSION_KEY] = version + 1
+        st.session_state[_scan_root_input_key()] = selected
         st.session_state.pop(SCAN_ROOT_BROWSE_ERROR_KEY, None)
+    elif error:
+        st.session_state[SCAN_ROOT_BROWSE_ERROR_KEY] = error
+    st.session_state.pop(SCAN_ROOT_BROWSE_RESULT_KEY, None)
 
 
-def _initial_browse_dir(default_root: str) -> str:
-    candidates = (
-        str(st.session_state.get(SCAN_ROOT_KEY) or ""),
-        default_root,
-        str(Path.cwd()),
-    )
+def _scan_root_input_key() -> str:
+    version = st.session_state.get(SCAN_ROOT_INPUT_VERSION_KEY, 0)
+    return f"{SCAN_ROOT_KEY}_{version}" if version else SCAN_ROOT_KEY
+
+
+def _initial_browse_dir(current_root: str, default_root: str) -> str:
+    candidates = (current_root, default_root, str(Path.cwd()))
     for candidate in candidates:
         if not candidate:
             continue
