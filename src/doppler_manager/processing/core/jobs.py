@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Optional
 
 from doppler_manager.models import AcquisitionResult
@@ -21,6 +24,7 @@ from doppler_manager.processing.config.postprocesses import (
     ensure_angioeye_postprocess_pipeline_file,
     ensure_angioeye_postprocess_file,
 )
+from doppler_manager.processing.config.run_settings import DOPPLERVIEW_PARAMS, stage_run_settings
 
 from .constants import PROCESSING_STAGES
 from .models import ProcessingJob
@@ -40,6 +44,7 @@ def needed_processing_stages(
     stages: Sequence[str],
     *,
     only_incomplete: bool = False,
+    only_incomplete_stages: Collection[str] = (),
 ) -> list[str]:
     needed = {
         stage
@@ -48,6 +53,7 @@ def needed_processing_stages(
             acquisition,
             stages,
             only_incomplete=only_incomplete,
+            only_incomplete_stages=only_incomplete_stages,
         )
     }
     return [stage for stage in PROCESSING_STAGES if stage in needed]
@@ -58,6 +64,7 @@ def processing_stages_for_acquisition(
     stages: Sequence[str],
     *,
     only_incomplete: bool = False,
+    only_incomplete_stages: Collection[str] = (),
 ) -> list[str]:
     selected_stage_set = set(stages)
     invalid_stages = selected_stage_set - set(PROCESSING_STAGES)
@@ -71,7 +78,7 @@ def processing_stages_for_acquisition(
         for stage in PROCESSING_STAGES
         if stage in selected_stage_set
         and (
-            not only_incomplete
+            (not only_incomplete and stage not in only_incomplete_stages)
             or stage_needs_processing(acquisition, stage)
         )
     ]
@@ -85,9 +92,11 @@ def build_processing_jobs(
     hd_settings_path: Optional[Path],
     cache_dir: Path,
     only_incomplete: bool = False,
+    only_incomplete_stages: Collection[str] = (),
     eyeflow_pipelines: Optional[Sequence[str]] = None,
     angioeye_pipelines: Optional[Sequence[str]] = None,
     angioeye_postprocesses: Optional[Sequence[str]] = None,
+    config_files: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[ProcessingJob]:
     cache_dir = safe_resolve(cache_dir)
     selected_stage_set = set(stages)
@@ -109,6 +118,7 @@ def build_processing_jobs(
             by_id[acquisition_id],
             stages,
             only_incomplete=only_incomplete,
+            only_incomplete_stages=only_incomplete_stages,
         )
         for acquisition_id in selected_ids
     }
@@ -123,6 +133,26 @@ def build_processing_jobs(
         for name in (angioeye_postprocesses or ())
         if str(name).strip()
     )
+    configured_apps: set[str] = set()
+    settings: dict[str, Mapping[str, str]] = {}
+    angioeye_args: tuple[str, ...] = ()
+    if config_files is not None and (needed_stage_set or selected_postprocesses):
+        runs_dir = cache_dir / "processing" / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = Path(mkdtemp(prefix="run-", dir=runs_dir))
+        settings_stages = needed_stage_set | ({"ae"} if selected_postprocesses else set())
+        settings = {
+            stage: config_files[stage]
+            for stage in settings_stages
+            if config_files.get(stage)
+        }
+        staged_hd_settings, configured_apps = stage_run_settings(cache_dir, settings)
+        if staged_hd_settings is not None:
+            hd_settings_path = staged_hd_settings
+        angioeye_settings = settings.get("ae", {}).get("settings.json")
+        if angioeye_settings and json.loads(angioeye_settings).get("processing_branch") == "ProcessingAlt":
+            angioeye_args = ("--processing-branch", "ProcessingAlt")
+
     postprocess_file = (
         ensure_angioeye_postprocess_file(cache_dir, selected_postprocesses)
         if selected_postprocesses
@@ -176,7 +206,12 @@ def build_processing_jobs(
             if "hd" not in acquisition_stage_set:
                 require_stage_h5(acquisition, "hd")
             destination = stage_output_dir(acquisition_root, acquisition_id, "dv")
-            jobs.append(build_dopplerview_job(acquisition_id, holo_path, destination))
+            jobs.append(build_dopplerview_job(
+                acquisition_id,
+                holo_path,
+                destination,
+                use_default_config=DOPPLERVIEW_PARAMS in settings.get("dv", {}),
+            ))
 
         if "ef" in acquisition_stage_set:
             require_file(holo_path, acquisition_id, "source .holo")
@@ -250,4 +285,13 @@ def build_processing_jobs(
                 )
             )
 
-    return jobs
+    return [
+        replace(
+            job,
+            appdata_dir=cache_dir / "roaming",
+            command=job.command + (angioeye_args if job.stage in {"ae", "ae_postprocess"} else ()),
+        )
+        if ("ae" if job.stage == "ae_postprocess" else job.stage) in configured_apps
+        else job
+        for job in jobs
+    ]

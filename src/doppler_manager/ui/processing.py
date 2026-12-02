@@ -15,18 +15,16 @@ from doppler_manager.processing import (
     PROCESSING_STAGES,
     available_pipelines_for_stage,
     build_processing_jobs,
-    bundled_holodoppler_settings_dir,
     default_pipelines_for_stage,
     discover_angioeye_postprocesses,
     discover_processing_pipelines,
-    holodoppler_settings_from_path,
     proposed_angioeye_postprocesses,
     missing_default_processing_tools,
     needed_processing_stages,
-    preferred_holodoppler_settings,
 )
 from doppler_manager.processing.execution.session import ProcessingRun
 from doppler_manager.scan import ScanOptions
+from doppler_manager.ui.processing_config import render_holodoppler_config, render_roaming_config
 
 
 STAGE_OPTIONS = {
@@ -37,7 +35,8 @@ STAGE_OPTIONS = {
 }
 
 LOG_LIMIT = 700
-CUSTOM_HOLODOPPLER_SETTINGS = "Upload custom settings..."
+PROCESSING_STAGE_MODES_KEY = "processing_stage_modes"
+STAGE_MODES = {"skip": "Skip", "run": "Run", "needed": "If needed"}
 PROCESSING_LOG_ENTRIES_KEY = "processing_log_entries"
 PROCESSING_RUN_KEY = "processing_run"
 PROCESSING_RUN_CONTEXT_KEY = "processing_run_context"
@@ -177,10 +176,8 @@ def _render_launch_config(
         acquisition.acquisition_id: acquisition
         for acquisition in scan_result.acquisitions
     }
-    processing_cols = st.columns([0.95, 1.35], vertical_alignment="top")
-    with processing_cols[0]:
-        selected_ids = _render_acquisition_selection(st, filtered_ids)
-        selected_stages, only_incomplete = _render_processing_scope(st)
+    selected_ids = _render_acquisition_selection(st, filtered_ids)
+    selected_stages, only_incomplete_stages = _render_processing_scope()
 
     selected_acquisitions = [
         acquisitions_by_id[acquisition_id] for acquisition_id in selected_ids
@@ -189,34 +186,40 @@ def _render_launch_config(
     runnable_stages = needed_processing_stages(
         selected_acquisitions,
         selected_stages,
-        only_incomplete=only_incomplete,
+        only_incomplete_stages=only_incomplete_stages,
     )
     (
         selected_eyeflow_pipelines,
         selected_angioeye_pipelines,
         selected_angioeye_postprocesses,
-        hd_settings,
-        missing_tools,
+        config_files,
+        invalid_configs,
     ) = _render_processing_options(
-        processing_cols[1],
         selected_acquisitions,
         selected_stages,
-        only_incomplete,
-        runnable_stages,
-        root_input,
     )
+    tool_stages = list(runnable_stages)
+    if selected_angioeye_postprocesses and "ae" not in tool_stages:
+        tool_stages.append("ae")
+    missing_tools = missing_default_processing_tools(tool_stages)
+    if missing_tools:
+        missing_labels = ", ".join(STAGE_OPTIONS[stage] for stage in missing_tools)
+        st.warning(
+            f"Missing processing package(s): {missing_labels}. "
+            "Run `scripts\\sync_processing.ps1`, then restart the app."
+        )
 
     can_run = bool(
         selected_ids
         and not missing_tools
         and (runnable_stages or selected_angioeye_postprocesses)
-        and ("hd" not in runnable_stages or hd_settings is not None)
+        and invalid_configs.isdisjoint(tool_stages)
+        and ("hd" not in runnable_stages or config_files["hd"])
         and ("ef" not in runnable_stages or selected_eyeflow_pipelines)
         and ("ae" not in runnable_stages or selected_angioeye_pipelines)
     )
     no_incomplete_selected_scope = bool(
-        only_incomplete
-        and selected_ids
+        selected_ids
         and selected_stages
         and not runnable_stages
         and not selected_angioeye_postprocesses
@@ -234,8 +237,7 @@ def _render_launch_config(
             )
         else:
             st.caption(
-                "Select at least one acquisition and one stage or postprocess. "
-                "HD also needs a settings JSON file."
+                "Select acquisitions and configure a stage or postprocess to run."
             )
     run_clicked = run_action.button(
         "Run",
@@ -245,18 +247,19 @@ def _render_launch_config(
         key="run_processing_button",
     )
 
-    if run_clicked:
+    if run_clicked and can_run and not run_is_active:
         try:
             jobs = build_processing_jobs(
                 selected_acquisitions,
                 selected_ids,
                 selected_stages,
-                hd_settings_path=hd_settings,
+                hd_settings_path=None,
                 cache_dir=Path(".doppler_cache"),
-                only_incomplete=only_incomplete,
+                only_incomplete_stages=only_incomplete_stages,
                 eyeflow_pipelines=selected_eyeflow_pipelines,
                 angioeye_pipelines=selected_angioeye_pipelines,
                 angioeye_postprocesses=selected_angioeye_postprocesses,
+                config_files=config_files,
             )
         except Exception as exc:  # noqa: BLE001
             log_manager(f"[FAIL] Could not build processing jobs: {exc}\n{traceback.format_exc()}")
@@ -372,27 +375,57 @@ def _render_acquisition_selection(container, filtered_ids: list[str]) -> list[st
         return selected_ids
 
 
-def _render_processing_scope(container) -> tuple[list[str], bool]:
-    with container.container(border=True, key="processing_stage_selection"):
-        st.markdown("#### Processing scope")
-        return _render_stage_checklist(st)
+def _render_processing_scope() -> tuple[list[str], set[str]]:
+    modes = st.session_state.get(PROCESSING_STAGE_MODES_KEY, {})
+    with st.container(border=True, key="processing_stage_selection"):
+        st.markdown("#### Execution")
+        with st.container(key="processing_execution_graph"):
+            columns = st.columns(
+                [1, 0.18, 1, 0.18, 1, 0.18, 1], gap="small", vertical_alignment="center"
+            )
+            for index, stage in enumerate(PROCESSING_STAGES):
+                mode = modes.get(stage, "skip")
+                if index:
+                    columns[2 * index - 1].markdown(
+                        '<div class="dm-execution-arrow" aria-hidden="true">→</div>',
+                        unsafe_allow_html=True,
+                    )
+                with columns[2 * index].container(key=f"processing_node_{stage}_{mode}"):
+                    st.button(
+                        f"{stage.upper()} · {STAGE_MODES[mode]}",
+                        help=STAGE_OPTIONS[stage],
+                        on_click=_cycle_processing_stage,
+                        args=(stage,),
+                        key=f"processing_execution_{stage}",
+                        width="stretch",
+                    )
+        st.caption(
+            "Click a stage to cycle through Skip, Run, and If needed. "
+            "If needed includes missing or needs-review outputs."
+        )
+    return (
+        [stage for stage in PROCESSING_STAGES if modes.get(stage, "skip") != "skip"],
+        {stage for stage in PROCESSING_STAGES if modes.get(stage) == "needed"},
+    )
+
+
+def _cycle_processing_stage(stage: str) -> None:
+    modes = st.session_state.setdefault(PROCESSING_STAGE_MODES_KEY, {})
+    order = tuple(STAGE_MODES)
+    modes[stage] = order[(order.index(modes.get(stage, "skip")) + 1) % len(order)]
 
 
 def _render_processing_options(
-    container,
     selected_acquisitions: list[AcquisitionResult],
     selected_stages: list[str],
-    only_incomplete: bool,
-    runnable_stages: list[str],
-    root_input: str,
 ) -> tuple[
     Optional[tuple[str, ...]],
     Optional[tuple[str, ...]],
     tuple[str, ...],
-    Optional[Path],
-    list[str],
+    dict[str, dict[str, str]],
+    set[str],
 ]:
-    with container.container(border=True, key="processing_options"):
+    with st.container(key="processing_options"):
         with st.container(
             horizontal=True,
             vertical_alignment="center",
@@ -400,7 +433,7 @@ def _render_processing_options(
             key="processing_options_header",
         ):
             st.markdown(
-                '<div class="dm-processing-options-heading">Options</div>',
+                '<div class="dm-processing-options-heading">Application configuration</div>',
                 unsafe_allow_html=True,
             )
             help_clicked = st.button(
@@ -415,57 +448,30 @@ def _render_processing_options(
             _render_processing_info_dialog()
         if not selected_acquisitions:
             _clear_processing_option_state()
-            st.caption(
-                "Select at least one acquisition to configure processing options."
+        hd, dv, ef, ae = st.tabs(list(STAGE_OPTIONS.values()), key="processing_app_config_tabs")
+        configs: dict[str, dict[str, str]] = {}
+        valid = {}
+        with hd:
+            configs["hd"], valid["hd"] = render_holodoppler_config()
+        with dv:
+            configs["dv"], valid["dv"] = render_roaming_config("dv")
+        with ef:
+            eyeflow_pipelines = (
+                _render_pipeline_selection("ef", selected_stages) if selected_acquisitions else None
             )
-            return None, None, (), None, []
-
-        if only_incomplete and selected_acquisitions and not runnable_stages:
-            st.caption("Selected acquisitions already satisfy the current scope.")
-        pipeline_selection_stages = selected_stages
-        hd_settings = (
-            _render_hd_settings(root_input, pipeline_selection_stages)
-            if selected_stages
-            else None
-        )
-        selected_eyeflow_pipelines = (
-            _render_pipeline_selection("ef", pipeline_selection_stages)
-            if selected_stages
-            else None
-        )
-        selected_angioeye_pipelines = (
-            _render_pipeline_selection("ae", pipeline_selection_stages)
-            if selected_stages
-            else None
-        )
-        selected_angioeye_postprocesses = (
-            _render_postprocess_selection(
-                selected_acquisitions,
-                selected_angioeye_pipelines,
+            configs["ef"], valid["ef"] = render_roaming_config("ef")
+        with ae:
+            angioeye_pipelines = (
+                _render_pipeline_selection("ae", selected_stages) if selected_acquisitions else None
             )
-            if "ae" in selected_stages
-            else ()
-        )
-        tool_stages = list(runnable_stages)
-        if selected_angioeye_postprocesses and "ae" not in tool_stages:
-            tool_stages.append("ae")
-        missing_tools = missing_default_processing_tools(tool_stages)
-        if missing_tools:
-            missing_labels = ", ".join(STAGE_OPTIONS[stage] for stage in missing_tools)
-            st.warning(
-                f"Missing processing package(s): {missing_labels}. "
-                "Run `scripts\\sync_processing.ps1`, then restart the app."
+            postprocesses = (
+                _render_postprocess_selection(selected_acquisitions, angioeye_pipelines)
+                if "ae" in selected_stages and selected_acquisitions
+                else ()
             )
-        if not any(stage in pipeline_selection_stages for stage in ("hd", "ef", "ae")):
-            if not selected_angioeye_postprocesses:
-                st.caption("No additional options for this scope.")
-        return (
-            selected_eyeflow_pipelines,
-            selected_angioeye_pipelines,
-            selected_angioeye_postprocesses,
-            hd_settings,
-            missing_tools,
-        )
+            configs["ae"], valid["ae"] = render_roaming_config("ae")
+    invalid_configs = {stage for stage, is_valid in valid.items() if not is_valid}
+    return eyeflow_pipelines, angioeye_pipelines, postprocesses, configs, invalid_configs
 
 
 def _clear_processing_option_state() -> None:
@@ -475,7 +481,6 @@ def _clear_processing_option_state() -> None:
         "ef_pipelines",
         "ae_pipelines",
         "angioeye_postprocesses",
-        "hd_settings_upload",
     ):
         st.session_state.pop(key, None)
 
@@ -606,24 +611,6 @@ def _render_postprocess_selection(
     return tuple(selected)
 
 
-def _render_stage_checklist(container) -> tuple[list[str], bool]:
-    selected_stages: list[str] = []
-    for stage in PROCESSING_STAGES:
-        selected = container.checkbox(
-            STAGE_OPTIONS[stage],
-            key=f"processing_stage_{stage}",
-        )
-        if selected:
-            selected_stages.append(stage)
-    only_incomplete = container.checkbox(
-        "Only missing or needs review",
-        value=False,
-        key="processing_only_incomplete",
-    )
-
-    return selected_stages, only_incomplete
-
-
 def _render_pipeline_selection(
     stage: str,
     selected_stages: list[str],
@@ -646,61 +633,6 @@ def _render_pipeline_selection(
     if not selected:
         st.warning(f"Select at least one {STAGE_OPTIONS[stage]} pipeline.")
     return tuple(selected)
-
-
-def _render_hd_settings(_root_input: str, selected_stages: list[str]) -> Optional[Path]:
-    if "hd" not in selected_stages:
-        return None
-
-    options = holodoppler_settings_from_path(bundled_holodoppler_settings_dir())
-    if not options:
-        st.warning("No bundled HoloDoppler settings were found.")
-        return _render_custom_hd_settings_upload()
-
-    default_index = _preferred_index(options)
-    select_options: list[Path | str] = [*options, CUSTOM_HOLODOPPLER_SETTINGS]
-    selected = st.selectbox(
-        "HoloDoppler settings",
-        select_options,
-        index=default_index,
-        format_func=_format_hd_settings_option,
-    )
-    if selected == CUSTOM_HOLODOPPLER_SETTINGS:
-        return _render_custom_hd_settings_upload()
-    return selected if isinstance(selected, Path) else None
-
-
-def _format_hd_settings_option(option: Path | str) -> str:
-    if isinstance(option, Path):
-        return option.name
-    return option
-
-
-def _render_custom_hd_settings_upload() -> Optional[Path]:
-    uploaded = st.file_uploader(
-        "Upload HoloDoppler settings",
-        type=["json", "yaml", "yml"],
-        key="hd_settings_upload",
-    )
-    if uploaded is None:
-        st.warning("Upload a HoloDoppler settings file.")
-        return None
-
-    safe_name = Path(uploaded.name).name or "uploaded_holodoppler_settings.yaml"
-    target = Path(".doppler_cache") / "processing" / "holodoppler_settings" / safe_name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(uploaded.getvalue())
-    return target
-
-
-def _preferred_index(options: list[Path]) -> int:
-    preferred = preferred_holodoppler_settings(options)
-    if preferred is None:
-        return 0
-    try:
-        return options.index(preferred)
-    except ValueError:
-        return 0
 
 
 def _render_processing_summary() -> None:

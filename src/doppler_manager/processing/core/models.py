@@ -17,6 +17,7 @@ class ProcessingJob:
     ae_temp_root: Optional[Path] = None
     ae_destination: Optional[Path] = None
     stage_destination: Optional[Path] = None
+    appdata_dir: Optional[Path] = None
 
 
 @dataclass(frozen=True)

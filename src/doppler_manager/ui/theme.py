@@ -159,8 +159,7 @@ def apply_dark_theme() -> None:
         }
 
         .st-key-processing_acquisition_selection,
-        .st-key-processing_stage_selection,
-        .st-key-processing_options {
+        .st-key-processing_stage_selection {
             background: rgba(17, 24, 39, 0.72);
         }
 
@@ -180,6 +179,117 @@ def apply_dark_theme() -> None:
         .st-key-processing_options_header [data-testid="stMarkdownContainer"] {
             margin: 0 !important;
             padding: 0 !important;
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"] {
+            --dm-execution-color: #94a3b8;
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_run"] {
+            --dm-execution-color: #86efac;
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"][class*="_needed"] {
+            --dm-execution-color: #c4b5fd;
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"] button {
+            min-height: 3.2rem;
+            padding: 0.45rem 0.4rem;
+            border: 1px solid color-mix(in srgb, var(--dm-execution-color) 48%, var(--dm-border));
+            border-radius: 8px;
+            color: var(--dm-execution-color);
+            background: color-mix(in srgb, var(--dm-execution-color) 13%, var(--dm-surface));
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"] button p {
+            color: inherit;
+            font-weight: 700;
+        }
+
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"] button:hover,
+        .st-key-processing_execution_graph [class*="st-key-processing_node_"] button:focus-visible {
+            border-color: var(--dm-execution-color);
+            color: var(--dm-execution-color);
+            background: color-mix(in srgb, var(--dm-execution-color) 22%, var(--dm-surface));
+        }
+
+        .dm-execution-arrow {
+            color: var(--dm-muted);
+            font-size: 1.15rem;
+            text-align: center;
+        }
+
+        .st-key-processing_app_config_tabs textarea,
+        .dm-config-highlight-host .dm-config-highlight {
+            font-family: ui-monospace, Consolas, monospace;
+            font-size: 0.86rem;
+            font-weight: 400;
+            line-height: 1.55;
+            letter-spacing: normal;
+            tab-size: 4;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            word-break: normal;
+            padding: 0.75rem 1rem;
+        }
+
+        .st-key-processing_app_config_tabs textarea {
+            max-height: none !important;
+            resize: none !important;
+        }
+
+        .dm-config-highlight-host {
+            position: relative;
+            min-width: 0;
+        }
+
+        .dm-config-highlight-host .dm-config-highlight {
+            box-sizing: border-box;
+            display: block;
+            width: 100%;
+            min-width: 0;
+            min-height: 6rem;
+            margin: 0;
+            border: 0;
+            pointer-events: none;
+            color: var(--dm-text);
+            background: transparent;
+        }
+
+        .dm-config-highlight-host textarea.dm-config-highlight-input {
+            position: absolute;
+            inset: 0;
+            box-sizing: border-box;
+            width: 100%;
+            height: 100% !important;
+            min-height: 0 !important;
+            margin: 0;
+            border: 0;
+            overflow: hidden;
+            color: transparent !important;
+            caret-color: var(--dm-text);
+            background: transparent;
+        }
+
+        .dm-config-highlight-input::selection {
+            color: transparent;
+            background: rgba(34, 211, 238, 0.25);
+        }
+
+        .dm-config-token-key { color: #93c5fd; }
+        .dm-config-token-string { color: #86efac; }
+        .dm-config-token-number { color: #fcd34d; }
+        .dm-config-token-literal { color: #c4b5fd; }
+        .dm-config-token-comment { color: #9ca3af; }
+
+        @media (forced-colors: active) {
+            .dm-config-highlight { visibility: hidden; }
+            .dm-config-highlight-host textarea.dm-config-highlight-input {
+                color: CanvasText !important;
+                caret-color: CanvasText;
+            }
+            .dm-config-highlight-input::selection { color: HighlightText; }
         }
 
         .st-key-detail_main_tabs [data-testid="stTabs"],
@@ -272,7 +382,7 @@ def apply_dark_theme() -> None:
             gap: 1rem;
         }
 
-        .stTabs.st-key-processing_view [role="tablist"] {
+        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] {
             flex-direction: column;
             gap: 0.25rem !important;
             margin: 0;
@@ -283,7 +393,7 @@ def apply_dark_theme() -> None:
             background: #0f172a;
         }
 
-        .stTabs.st-key-processing_view [role="tab"] {
+        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [role="tab"] {
             justify-content: flex-start;
             height: auto;
             margin: 0 !important;
@@ -291,22 +401,22 @@ def apply_dark_theme() -> None:
             border-radius: 4px;
         }
 
-        .stTabs.st-key-processing_view [role="tab"][aria-selected="true"] {
+        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [aria-selected="true"] {
             background: var(--dm-surface-2);
             box-shadow: inset 3px 0 var(--dm-accent);
         }
 
-        .stTabs.st-key-processing_view [role="tab"]:focus-visible {
+        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [role="tab"]:focus-visible {
             outline: 2px solid var(--dm-accent);
             outline-offset: -2px;
         }
 
-        .stTabs.st-key-processing_view [data-baseweb="tab-highlight"],
-        .stTabs.st-key-processing_view [data-baseweb="tab-border"] {
+        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [data-baseweb="tab-highlight"],
+        .stTabs.st-key-processing_view > div:first-child > [data-baseweb="tab-border"] {
             display: none;
         }
 
-        .stTabs.st-key-processing_view [role="tabpanel"] {
+        .stTabs.st-key-processing_view > div:first-child > [role="tabpanel"] {
             min-width: 0;
             padding-top: 0;
         }
@@ -314,6 +424,12 @@ def apply_dark_theme() -> None:
         @media (max-width: 740px) {
             .stTabs.st-key-processing_view > div:first-child {
                 grid-template-columns: minmax(0, 1fr);
+            }
+        }
+
+        @media (max-width: 640px) {
+            .dm-execution-arrow {
+                transform: rotate(90deg);
             }
         }
 

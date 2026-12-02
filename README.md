@@ -294,11 +294,11 @@ Launching the app again while it is already running reopens the existing local S
 In `Processing` → `Launch config`:
 
 1. Select one or more acquisitions.
-2. Select the stages to run under `Processing scope`.
-3. Enable `Only missing or needs review` to skip stages that are already `complete`.
-4. If HD is selected, choose a HoloDoppler settings JSON file.
-5. If EF or AE is selected, choose at least one pipeline.
-6. Click `Run`. The `Logs` tab opens with live status and output. Use `Export logs` to download the captured output.
+2. Click each stage in `Execution` to cycle through `Skip`, `Run`, and `If needed`. `If needed` skips complete outputs for that stage.
+3. Use the application tabs to review or edit the run configuration. Choose a HoloDoppler settings file and select EyeFlow or AngioEye pipelines for the stages being run.
+4. Click `Run`. The `Logs` tab opens with live status and output. Use `Export logs` to download the captured output.
+
+Each run gets its own copies of the configuration files. DopplerView uses the run's `default_DV_params.json` when it is available. The pipeline selections in Launch config set which EyeFlow and AngioEye pipelines run.
 
 The application always enforces this execution order:
 

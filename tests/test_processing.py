@@ -1,5 +1,7 @@
+import os
 import sys
 import time
+from dataclasses import replace
 from threading import Event
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ import pytest
 import doppler_manager._external_cli_runner as external_cli_runner
 import doppler_manager.processing as processing
 import doppler_manager.processing.catalogs as processing_catalogs
+from doppler_manager.processing.config import run_settings
 from doppler_manager.processing.execution.runner import run_single_job
 from doppler_manager.processing.execution.session import ProcessingRun
 from doppler_manager.models import AcquisitionResult, FileRef, StageResult
@@ -611,6 +614,66 @@ def test_needed_processing_stages_includes_needs_review(tmp_path: Path) -> None:
         ["hd", "dv", "ef", "ae"],
         only_incomplete=True,
     ) == ["ef", "ae"]
+
+
+def test_configured_run_snapshots_files_and_applies_each_stage_mode(tmp_path: Path, monkeypatch) -> None:
+    versions = {"dv": "1.8.1", "ef": "1.27.2", "ae": "1.24.0"}
+    monkeypatch.setattr(run_settings, "runtime_distribution", lambda stage: SimpleNamespace(version=versions[stage]))
+    for app in ("HOLODOPPLER", "DOPPLERVIEW", "EYEFLOW", "ANGIOEYE"):
+        monkeypatch.setenv(f"DM_{app}_COMMAND", f"{app.lower()}-command")
+    first = _acquisition(tmp_path, "first")
+    second = _acquisition(tmp_path, "second")
+    second.stages["dv"].status = "warning"
+    original_config = Path(os.environ["APPDATA"]) / "DopplerView" / "1.8.1" / "default_DV_params.json"
+    _write(original_config, b'{"default": true}')
+    configs = {
+        "hd": {"preset.json": '{"exposure": 1}'},
+        "dv": {
+            "default_DV_params.json": '{"default": false}',
+            "models.yaml": "model: {}",
+            "h5_schema.json": "{}",
+            "output_config.json": "{}",
+        },
+        "ef": {"settings.json": '{"input_backend": "auto"}'},
+        "ae": {"settings.json": '{"processing_branch": "ProcessingAlt"}'},
+    }
+    arguments = dict(
+        hd_settings_path=None,
+        cache_dir=tmp_path / ".doppler_cache",
+        only_incomplete_stages={"dv"},
+        config_files=configs,
+    )
+    jobs = build_processing_jobs(
+        [first, second], ["first", "second"], ["hd", "dv", "ef", "ae"], **arguments
+    )
+    assert [(job.acquisition_id, job.stage) for job in jobs] == [
+        ("first", "hd"), ("first", "ef"), ("first", "ae"),
+        ("second", "hd"), ("second", "dv"), ("second", "ef"), ("second", "ae"),
+    ]
+    hd_job, ef_job, ae_job, _, dv_job, _, _ = jobs
+    assert Path(hd_job.command[-1]).read_text(encoding="utf-8") == configs["hd"]["preset.json"]
+    assert dv_job.command[-2:] == ("--config_mode", "default")
+    assert ae_job.command[-2:] == ("--processing-branch", "ProcessingAlt")
+    assert ef_job.appdata_dir == ae_job.appdata_dir == dv_job.appdata_dir
+    appdata = dv_job.appdata_dir
+    assert appdata is not None
+    for stage, name in (("dv", "DopplerView"), ("ef", "EyeFlow"), ("ae", "AngioEye")):
+        for filename, text in configs[stage].items():
+            assert (appdata / name / versions[stage] / filename).read_text(encoding="utf-8") == text
+
+    probe_code = (
+        "import os; from pathlib import Path; "
+        "print((Path(os.environ['APPDATA']) / 'DopplerView/1.8.1/default_DV_params.json').read_text())"
+    )
+    lines = []
+    assert run_single_job(replace(dv_job, command=(sys.executable, "-c", probe_code)), lines.append).succeeded
+    assert lines == ['{"default": false}']
+
+    configs["dv"]["default_DV_params.json"] = "{}"
+    new_job, = build_processing_jobs([second], ["second"], ["dv"], **arguments)
+    assert new_job.appdata_dir != appdata
+    assert (appdata / "DopplerView/1.8.1/default_DV_params.json").read_text(encoding="utf-8") == '{"default": false}'
+    assert original_config.read_text(encoding="utf-8") == '{"default": true}'
 
 
 def test_install_angioeye_output_replaces_expected_stage_folder(tmp_path: Path) -> None:

@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+from functools import lru_cache
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -55,6 +57,25 @@ def runtime_ready_marker(stage: RuntimeStage) -> Path:
     if generation is not None:
         return generation / "ready.json"
     return runtime_project_dir(stage) / ".venv" / ".doppler_manager_ready"
+
+
+def runtime_distribution(stage: RuntimeStage) -> metadata.Distribution | None:
+    runtime = RUNTIMES[stage]
+    generation = _generation()
+    if generation is not None and not os.getenv(runtime.environment_variable, "").strip():
+        return _generation_distribution(generation, runtime.project_name)
+
+    python_dir = runtime_python(stage).parent
+    environment = python_dir.parent if python_dir.name.lower() in {"scripts", "bin"} else python_dir
+    paths = [environment / "Lib" / "site-packages", *(environment / "lib").glob("python*/site-packages")]
+    return next(metadata.distributions(name=runtime.project_name, path=paths), None)
+
+
+@lru_cache(maxsize=24)
+def _generation_distribution(generation: Path, project: str) -> metadata.Distribution | None:
+    data = json.loads((generation / "runtime.json").read_text(encoding="utf-8"))
+    paths = [generation / relative for relative in data["apps"][project]["paths"]]
+    return next(metadata.distributions(name=project, path=paths), None)
 
 
 def runtime_python(stage: RuntimeStage) -> Path:

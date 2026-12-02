@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional
 
@@ -93,11 +93,13 @@ def needed_processing_stages(
     stages: Sequence[str],
     *,
     only_incomplete: bool = False,
+    only_incomplete_stages: Collection[str] = (),
 ) -> list[str]:
     return _jobs.needed_processing_stages(
         acquisitions,
         stages,
         only_incomplete=only_incomplete,
+        only_incomplete_stages=only_incomplete_stages,
     )
 
 
@@ -106,11 +108,13 @@ def processing_stages_for_acquisition(
     stages: Sequence[str],
     *,
     only_incomplete: bool = False,
+    only_incomplete_stages: Collection[str] = (),
 ) -> list[str]:
     return _jobs.processing_stages_for_acquisition(
         acquisition,
         stages,
         only_incomplete=only_incomplete,
+        only_incomplete_stages=only_incomplete_stages,
     )
 
 
@@ -122,9 +126,11 @@ def build_processing_jobs(
     hd_settings_path: Optional[Path],
     cache_dir: Path,
     only_incomplete: bool = False,
+    only_incomplete_stages: Collection[str] = (),
     eyeflow_pipelines: Optional[Sequence[str]] = None,
     angioeye_pipelines: Optional[Sequence[str]] = None,
     angioeye_postprocesses: Optional[Sequence[str]] = None,
+    config_files: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[ProcessingJob]:
     _sync_patchable_globals()
     return _jobs.build_processing_jobs(
@@ -134,9 +140,11 @@ def build_processing_jobs(
         hd_settings_path=hd_settings_path,
         cache_dir=cache_dir,
         only_incomplete=only_incomplete,
+        only_incomplete_stages=only_incomplete_stages,
         eyeflow_pipelines=eyeflow_pipelines,
         angioeye_pipelines=angioeye_pipelines,
         angioeye_postprocesses=angioeye_postprocesses,
+        config_files=config_files,
     )
 
 

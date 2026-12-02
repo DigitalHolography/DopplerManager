@@ -93,6 +93,8 @@ def run_single_job(job: ProcessingJob, on_log: Callable[[str], None]) -> JobResu
 
     runtime_stage = "ae" if job.stage == "ae_postprocess" else job.stage
     env = runtime_environment(runtime_stage)
+    if job.appdata_dir is not None:
+        env["APPDATA"] = str(job.appdata_dir)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["DM_PROCESSING_LOG"] = str(

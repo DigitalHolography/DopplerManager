@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from threading import Event
 
@@ -51,7 +52,14 @@ def test_processing_tabs_launch_runs_and_enable_export_when_output_arrives(tmp_p
     release = Event()
     job = ProcessingJob("a", "dv", (), tmp_path, "DopplerView")
     download_payloads = []
+    job_requests = []
     download_button = processing.st.download_button
+    original_config = Path(os.environ["APPDATA"]) / "DopplerView" / "1.8.1" / "default_DV_params.json"
+    original_config.parent.mkdir(parents=True)
+    original_config.write_text('{"original": true}', encoding="utf-8")
+    other_configs = {"h5_schema.json": "{}", "models.yaml": "model: default", "output_config.json": "{}"}
+    for name, text in other_configs.items():
+        original_config.with_name(name).write_text(text, encoding="utf-8")
 
     def execute(jobs, emit, *, on_job, on_job_finished):
         on_job(job)
@@ -65,9 +73,13 @@ def test_processing_tabs_launch_runs_and_enable_export_when_output_arrives(tmp_p
         download_payloads.append(data)
         return download_button(label, data=data, **kwargs)
 
+    def build_jobs(*args, **kwargs):
+        job_requests.append(kwargs)
+        return [job]
+
     monkeypatch.setattr(session, "run_processing_jobs", execute)
     monkeypatch.setattr(processing, "missing_default_processing_tools", lambda stages: [])
-    monkeypatch.setattr(processing, "build_processing_jobs", lambda *args, **kwargs: [job])
+    monkeypatch.setattr(processing, "build_processing_jobs", build_jobs)
     monkeypatch.setattr(processing.st, "download_button", capture_download)
     app = AppTest.from_string('''
 import pandas as pd
@@ -80,17 +92,40 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
 ''').run()
 
     assert not app.exception
-    assert [tab.label for tab in app.tabs] == ["Launch config", "Logs"]
+    assert [tab.label for tab in app.tabs] == [
+        "Launch config", "Holodoppler", "DopplerView", "EyeFlow", "AngioEye", "Logs"
+    ]
     assert app.button(key="run_processing_button").label == "Run"
     assert app.button(key="run_processing_button").proto.disabled
     assert not app.tabs[0].get("download_button")
-    assert not app.tabs[1].get("download_button")
+    assert not app.tabs[-1].get("download_button")
     export_button, = app.get("download_button")
     assert export_button.proto.label == "Export logs"
     assert export_button.proto.disabled
 
-    app.checkbox(key="processing_stage_dv").check().run()
+    assert app.button(key="processing_execution_dv").label == "DV · Skip"
+    for mode in ("Run", "If needed", "Skip", "Run"):
+        app.button(key="processing_execution_dv").click().run()
+        assert app.button(key="processing_execution_dv").label == f"DV · {mode}"
     assert not app.button(key="run_processing_button").proto.disabled
+    assert [code.value for code in app.tabs[2].code] == ['{"original": true}']
+    picker = app.tabs[2].pills[0]
+    assert len(picker.options) == 4
+    assert all("✓" in option for option in picker.options)
+    app.tabs[2].toggle[0].set_value(True).run()
+    app.tabs[2].text_area[0].set_value("broken JSON").run()
+    assert app.button(key="run_processing_button").proto.disabled
+    app.tabs[2].pills[0].set_value("models.yaml").run()
+    assert [code.value for code in app.tabs[2].code] == ["model: default"]
+    assert app.button(key="run_processing_button").proto.disabled
+    app.tabs[2].toggle[0].set_value(True).run()
+    app.tabs[2].text_area[0].set_value("model: edited").run()
+    app.tabs[2].pills[0].set_value(original_config.name).run()
+    if not app.tabs[2].text_area:
+        app.tabs[2].toggle[0].set_value(True).run()
+    app.tabs[2].text_area[0].set_value('{"original": false}').run()
+    app.tabs[2].toggle[0].set_value(False).run()
+    assert app.tabs[2].code[0].value == '{"original": false}'
 
     try:
         app.button(key="run_processing_button").click().run()
@@ -101,8 +136,15 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
         assert app.session_state["processing_view"] == "Logs"
         assert app.button(key="run_processing_button").proto.disabled
         assert not app.get("download_button")[0].proto.disabled
-        assert "sample log" in app.tabs[1].code[0].value
+        assert "sample log" in app.tabs[-1].code[0].value
         assert download_payloads[-1] == "[DopplerView] [a] sample log\n"
+        assert job_requests[0]["config_files"]["dv"] == {
+            **other_configs,
+            original_config.name: '{"original": false}',
+            "models.yaml": "model: edited",
+        }
+        assert original_config.read_text(encoding="utf-8") == '{"original": true}'
+        assert original_config.with_name("models.yaml").read_text(encoding="utf-8") == "model: default"
     finally:
         release.set()
         run = app.session_state["processing_run"]
@@ -110,7 +152,7 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
 
     app.run()
     assert not app.exception
-    assert app.tabs[1].success[0].value == "Processing finished successfully."
+    assert app.tabs[-1].success[0].value == "Processing finished successfully."
     assert not app.button(key="run_processing_button").proto.disabled
     assert not app.get("download_button")[0].proto.disabled
 
