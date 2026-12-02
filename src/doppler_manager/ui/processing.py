@@ -30,7 +30,7 @@ from doppler_manager.ui.processing_queue import (
     QUEUE_WIDTH_KEY,
     ProcessingQueueRow,
     render_processing_queue,
-    render_queue_width_control,
+    render_processing_queue_header,
 )
 
 
@@ -42,6 +42,8 @@ STAGE_OPTIONS = {
 }
 
 LOG_LIMIT = 700
+PROCESSING_ACQUISITIONS_KEY = "processing_acquisitions"
+PROCESSING_ACQUISITION_PICKER_KEY = "processing_acquisition_picker"
 PROCESSING_STAGE_MODES_KEY = "processing_stage_modes"
 STAGE_MODES = {"skip": "Skip", "run": "Run", "needed": "If needed"}
 COHORT_REQUIRED = "Upload an AngioEye cohort list in Application configuration → AngioEye."
@@ -153,7 +155,7 @@ def render_processing_tab(
             else:
                 _render_processing_log_export()
     filtered_ids = filtered["acquisition"].tolist()
-    selected_ids = _render_acquisition_selection(st, filtered_ids)
+    selected_ids = _selected_processing_acquisitions(filtered_ids)
     acquisitions_by_id = {item.acquisition_id: item for item in scan_result.acquisitions}
     selected_acquisitions = [acquisitions_by_id[file_id] for file_id in selected_ids]
     selected_paths = {item.acquisition_id: _processing_input_path(item) for item in selected_acquisitions}
@@ -177,7 +179,9 @@ def render_processing_tab(
             ["Launch config", "Logs"], key=PROCESSING_VIEW_KEY, on_change="rerun"
         )
         with st.container(key="processing_queue_panel"):
-            render_queue_width_control()
+            if render_processing_queue_header(can_choose=bool(filtered_ids)):
+                st.session_state.pop(PROCESSING_ACQUISITION_PICKER_KEY, None)
+                _render_acquisition_selection_dialog(filtered_ids, selected_ids)
             if run_is_active:
                 _render_processing_queue_fragment(queue_paths, processing_run)
             else:
@@ -433,13 +437,32 @@ def _finalize_processing_run(run: ProcessingRun) -> bool:
     return True
 
 
-def _render_acquisition_selection(container, filtered_ids: list[str]) -> list[str]:
-    with container.container(border=True, key="processing_acquisition_selection"):
-        st.markdown("#### Acquisitions")
+def _selected_processing_acquisitions(filtered_ids: list[str]) -> list[str]:
+    scope = tuple(filtered_ids)
+    previous_scope, selected_ids = st.session_state.get(PROCESSING_ACQUISITIONS_KEY, (None, []))
+    if scope != previous_scope:
+        selected_ids = filtered_ids if len(filtered_ids) == 1 else []
+        st.session_state[PROCESSING_ACQUISITIONS_KEY] = (scope, selected_ids)
+    return selected_ids
+
+
+@st.dialog("Choose acquisitions", icon=":material/checklist:", on_dismiss="rerun")
+def _render_acquisition_selection_dialog(filtered_ids: list[str], selected_ids: list[str]) -> None:
+    selection = _render_acquisition_selection(st, filtered_ids, selected_ids)
+    if st.button("Apply", type="primary", key="processing_apply_acquisitions"):
+        st.session_state[PROCESSING_ACQUISITIONS_KEY] = (tuple(filtered_ids), selection)
+        st.rerun()
+
+
+def _render_acquisition_selection(
+    container, filtered_ids: list[str], selected_ids: list[str],
+) -> list[str]:
+    with container.container(key="processing_acquisition_selection"):
         selected_ids = st.multiselect(
             "Acquisitions",
             filtered_ids,
-            default=filtered_ids if len(filtered_ids) == 1 else [],
+            default=selected_ids,
+            key=PROCESSING_ACQUISITION_PICKER_KEY,
             label_visibility="collapsed",
         )
         st.caption(f"{len(selected_ids)} of {len(filtered_ids)} selected")

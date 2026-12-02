@@ -89,11 +89,20 @@ export default function renderQueue({ data, parentElement, setTriggerValue }) {
 )
 
 
-def render_queue_width_control() -> None:
+def render_processing_queue_header(*, can_choose: bool) -> bool:
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-        st.markdown("**Selected acquisitions**")
-        with st.popover("", icon=":material/tune:", help="Adjust the width of the processing panel"):
-            st.slider("Panel width (px)", min_value=240, max_value=560, step=20, key=QUEUE_WIDTH_KEY)
+        st.markdown("**Acquisitions**")
+        with st.container(horizontal=True, gap="xxsmall", width="content"):
+            choose = st.button(
+                "Choose",
+                icon=":material/checklist:",
+                help="Choose acquisitions to run",
+                key="processing_choose_acquisitions",
+                disabled=not can_choose,
+            )
+            with st.popover("", icon=":material/tune:", help="Adjust the width of the processing panel"):
+                st.slider("Panel width (px)", min_value=240, max_value=560, step=20, key=QUEUE_WIDTH_KEY)
+    return choose
 
 
 def render_processing_queue(

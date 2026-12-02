@@ -409,15 +409,16 @@ def apply_dark_theme() -> None:
             grid-template-columns: min(var(--dm-processing-rail-width, 380px), 46%) minmax(0, 1fr);
             grid-template-rows: max-content minmax(0, 1fr);
             align-items: start;
-            gap: 0.9rem 1.5rem;
+            gap: 0.9rem 2rem;
         }
 
+        /* Streamlit versions differ in whether the tab list has its own wrapper. */
         .st-key-processing_workspace > .st-key-processing_view,
-        .st-key-processing_workspace > .st-key-processing_view > div:first-child {
+        .st-key-processing_view > div:has(> [role="tabpanel"]) {
             display: contents;
         }
 
-        .st-key-processing_view > div:first-child > div:first-child {
+        .st-key-processing_view > div > :is([role="tablist"], :has(> [role="tablist"])) {
             grid-area: 1 / 1;
             min-width: 0;
         }
@@ -427,8 +428,10 @@ def apply_dark_theme() -> None:
             min-width: 0;
         }
 
-        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] {
+        .stTabs.st-key-processing_view > div > [role="tablist"],
+        .stTabs.st-key-processing_view > div > div > [role="tablist"] {
             flex-direction: column;
+            align-items: stretch;
             gap: 0.35rem !important;
             margin: 0;
             padding: 0.55rem;
@@ -436,32 +439,40 @@ def apply_dark_theme() -> None:
             border: 1px solid var(--dm-border);
             border-radius: 6px;
             background: #0f172a;
+
+            & > [role="tab"] {
+                justify-content: flex-start;
+                height: auto;
+                min-height: 0;
+                padding: 0.65rem 1.05rem;
+                margin: 0 !important;
+                border: 0;
+                border-radius: 4px;
+                color: var(--dm-muted);
+                background: transparent;
+            }
+
+            & > [aria-selected="true"] {
+                color: var(--dm-text);
+                background: var(--dm-surface-2);
+                box-shadow: inset 3px 0 var(--dm-accent);
+            }
+
+            & > [role="tab"]:focus-visible {
+                outline: 2px solid var(--dm-accent);
+                outline-offset: -2px;
+            }
+
+            & > [data-baseweb="tab-highlight"] {
+                display: none;
+            }
         }
 
-        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [role="tab"] {
-            justify-content: flex-start;
-            height: auto;
-            margin: 0 !important;
-            border: 0;
-            border-radius: 4px;
-        }
-
-        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [aria-selected="true"] {
-            background: var(--dm-surface-2);
-            box-shadow: inset 3px 0 var(--dm-accent);
-        }
-
-        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [role="tab"]:focus-visible {
-            outline: 2px solid var(--dm-accent);
-            outline-offset: -2px;
-        }
-
-        .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] > [data-baseweb="tab-highlight"],
-        .stTabs.st-key-processing_view > div:first-child > [data-baseweb="tab-border"] {
+        .st-key-processing_view > div > [data-baseweb="tab-border"] {
             display: none;
         }
 
-        .stTabs.st-key-processing_view > div:first-child > [role="tabpanel"] {
+        .st-key-processing_view > div > [role="tabpanel"] {
             grid-area: 1 / 2 / 3;
             min-width: 0;
             padding-top: 0;
@@ -568,12 +579,13 @@ def apply_dark_theme() -> None:
                 grid-template-rows: max-content max-content minmax(0, 1fr);
             }
 
-            .stTabs.st-key-processing_view > div:first-child > div:first-child > [role="tablist"] {
+            .stTabs.st-key-processing_view > div > [role="tablist"],
+            .stTabs.st-key-processing_view > div > div > [role="tablist"] {
                 flex-direction: row;
                 flex-wrap: wrap;
             }
 
-            .stTabs.st-key-processing_view > div:first-child > [role="tabpanel"] {
+            .st-key-processing_view > div > [role="tabpanel"] {
                 grid-area: 3 / 1;
             }
         }

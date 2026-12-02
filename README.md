@@ -293,7 +293,7 @@ Launching the app again while it is already running reopens the existing local S
 
 In `Processing` → `Launch config`:
 
-1. Select one or more acquisitions.
+1. Click `Choose` in the `Acquisitions` panel, select one or more acquisitions, and click `Apply`.
 2. Click each stage in `Execution` to cycle through `Skip`, `Run`, and `If needed`. `If needed` skips complete outputs for that stage.
 3. Use the application tabs to review or edit the run configuration. Choose a HoloDoppler settings file and set `pipeline_visibility` in the EyeFlow and AngioEye `settings.json` files.
 4. Click `Run`. The `Logs` tab opens with live status and output. Use `Export logs` to download the captured output.

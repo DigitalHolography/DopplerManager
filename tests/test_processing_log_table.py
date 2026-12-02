@@ -100,8 +100,13 @@ render_processing_tab(scan, pd.DataFrame(scan.rows()), ".", ScanOptions(), lambd
     ]
     assert app.button(key="run_processing_button").label == "Run"
     assert app.button(key="run_processing_button").proto.disabled
-    assert not app.tabs[0].multiselect
-    assert app.multiselect[0].value == ["a"]
+    assert not app.multiselect
+    assert any(item.value == "**Acquisitions**" for item in app.markdown)
+    app.button(key="processing_choose_acquisitions").click().run()
+    assert app.multiselect(key="processing_acquisition_picker").value == ["a"]
+    assert app.button(key="processing_apply_acquisitions").label == "Apply"
+    app.run()
+    assert not app.multiselect
     assert not app.tabs[0].get("download_button")
     assert not app.tabs[-1].get("download_button")
     export_button, = app.get("download_button")
