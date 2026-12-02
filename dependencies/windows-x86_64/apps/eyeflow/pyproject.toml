@@ -3,7 +3,7 @@ name = "dm-plan-eyeflow"
 version = "0.0.0"
 requires-python = "==3.13.14"
 dependencies = [
-  "EyeFlow @ git+https://github.com/DigitalHolography/EyeFlow.git@7888378ff96f16d314ff1f427c976bc9b9bbfb59",
+  "EyeFlow @ git+https://github.com/DigitalHolography/EyeFlow.git@00fa192eb766259ca7703cc87eb14df9d13bae7d",
   "cloudpickle>=3.0",
   "joblib>=1.5,<1.6"
 ]
