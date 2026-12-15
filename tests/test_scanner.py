@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import h5py
+import pytest
 
 from doppler_manager.scan import ScanOptions, holo_filter_ids_from_text, scan_root
 
@@ -11,10 +12,12 @@ def _write(path: Path, content: bytes = b"x") -> None:
     path.write_bytes(content)
 
 
-def _write_h5(path: Path, app_versions: dict[str, str]) -> None:
+def _write_h5(
+    path: Path, app_versions: dict[str, str], dataset_path: str = "/app_versions"
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(path, "w") as handle:
-        handle.create_dataset("/app_versions", data=json.dumps(app_versions))
+        handle.create_dataset(dataset_path, data=json.dumps(app_versions))
 
 
 def _write_hd_h5(path: Path, version: str) -> None:
@@ -98,7 +101,10 @@ def test_scan_marks_zero_byte_h5_as_error(tmp_path: Path) -> None:
     assert acquisition.status == "error"
 
 
-def test_scan_reads_complete_app_version_dictionary_from_h5(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dataset_path", ["/app_versions", "/Meta/AppVersions"])
+def test_scan_reads_complete_eyeflow_app_version_dictionary_from_h5(
+    tmp_path: Path, dataset_path: str
+) -> None:
     acquisition_id = "260310_AUZ0752_1"
     _write(tmp_path / f"{acquisition_id}.holo")
     versions = {
@@ -107,7 +113,7 @@ def test_scan_reads_complete_app_version_dictionary_from_h5(tmp_path: Path) -> N
         "EF_version": "0.11.3",
     }
     h5_path = tmp_path / acquisition_id / f"{acquisition_id}_EF" / "h5" / f"{acquisition_id}_EF.h5"
-    _write_h5(h5_path, versions)
+    _write_h5(h5_path, versions, dataset_path)
 
     acquisition = scan_root(tmp_path, ScanOptions(max_depth=4)).acquisitions[0]
 

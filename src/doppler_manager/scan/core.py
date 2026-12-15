@@ -38,6 +38,7 @@ PREVIEW_SUFFIXES = {".png", ".jpg", ".jpeg", ".avi", ".mp4", ".mov"}
 HTML_SUFFIXES = {".html", ".htm"}
 PDF_SUFFIXES = {".pdf"}
 APP_VERSIONS_DATASET = "/app_versions/"
+EYEFLOW_APP_VERSIONS_DATASET = "/Meta/AppVersions"
 
 
 @dataclass
@@ -625,7 +626,9 @@ def _read_version_files(paths: Sequence[Path], max_bytes: int) -> Dict[str, str]
 def _read_h5_app_versions(path: Path, stage: str) -> Optional[Dict[str, Any]]:
     try:
         with h5py.File(path, "r") as handle:
-            dataset = handle.get(APP_VERSIONS_DATASET)
+            dataset = handle.get(EYEFLOW_APP_VERSIONS_DATASET) if stage == "ef" else None
+            if dataset is None:
+                dataset = handle.get(APP_VERSIONS_DATASET)
             if dataset is None and stage == "hd":
                 dataset = handle.get("/HD_version")
                 if dataset is not None:
