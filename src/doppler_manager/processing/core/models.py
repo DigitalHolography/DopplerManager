@@ -17,6 +17,7 @@ class ProcessingJob:
     ae_temp_root: Optional[Path] = None
     ae_destination: Optional[Path] = None
     stage_destination: Optional[Path] = None
+    input_products: tuple[tuple[str, Path], ...] = ()
 
 
 @dataclass(frozen=True)

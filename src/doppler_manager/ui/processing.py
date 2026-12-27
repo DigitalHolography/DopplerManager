@@ -126,7 +126,8 @@ def render_processing_tab(
     )
     processing_run = st.session_state.get(PROCESSING_RUN_KEY)
 
-    filtered_ids = filtered["acquisition"].tolist()
+    blocked = {item.acquisition_id for item in scan_result.acquisitions if item.ambiguous}
+    filtered_ids = [name for name in filtered["acquisition"].tolist() if name not in blocked]
     if not filtered_ids:
         st.warning("No acquisition matches the active filters.")
         if isinstance(processing_run, ProcessingRun):

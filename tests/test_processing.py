@@ -25,11 +25,15 @@ from doppler_manager.processing import (
     proposed_angioeye_postprocesses,
 )
 import doppler_manager.processing.apps.angioeye_postprocess as angioeye_postprocess
+from h5_fixtures import write_product
 
 
 def _write(path: Path, content: bytes = b"x") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
+    if path.suffix == ".h5" and content == b"x":
+        write_product(path)
+    else:
+        path.write_bytes(content)
 
 
 def _acquisition(tmp_path: Path, acquisition_id: str) -> AcquisitionResult:
@@ -641,7 +645,7 @@ def test_install_angioeye_output_replaces_expected_stage_folder(tmp_path: Path) 
     assert any("AngioEye" in line for line in logs)
 
 
-def test_run_processing_jobs_deletes_existing_stage_folder_before_launch(
+def test_zero_exit_without_new_output_restores_previous_stage(
     tmp_path: Path,
 ) -> None:
     acquisition_id = "251031_ALA_L_1"
@@ -664,9 +668,9 @@ def test_run_processing_jobs_deletes_existing_stage_folder_before_launch(
 
     results = processing.run_processing_jobs([job], logs.append)
 
-    assert results[0].succeeded
-    assert not destination.exists()
-    assert any(line.startswith("[DELETE]") for line in logs)
+    assert not results[0].succeeded
+    assert (destination / "h5" / "old.h5").is_file()
+    assert any("Invalid HD output" in line for line in logs)
 
 
 def test_missing_default_processing_tools_respects_command_override(

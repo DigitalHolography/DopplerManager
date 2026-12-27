@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import time
 from pathlib import Path
+from uuid import uuid4
 
 from doppler_manager.processing.core.commands import command_prefix_for_stage
 from doppler_manager.processing.core.models import ProcessingJob
@@ -44,7 +44,7 @@ def build_eyeflow_job(
 
 
 def eyeflow_temp_root(cache_dir: Path, acquisition_id: str) -> Path:
-    token = time.strftime("%Y%m%d_%H%M%S")
+    token = uuid4().hex
     safe_id = "".join(
         char if char.isalnum() or char in {"-", "_"} else "_"
         for char in acquisition_id
