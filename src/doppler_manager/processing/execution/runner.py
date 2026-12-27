@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import codecs
 import os
-import shutil
 import subprocess
 import time
 from collections.abc import Callable, Sequence
@@ -11,12 +10,19 @@ from doppler_manager.processing.core.constants import PROGRESS_LOG_PREFIX
 from doppler_manager.processing.core.models import JobResult, ProcessingJob
 from doppler_manager.processing.runtimes import runtime_environment
 
+from .process_tree import running_producer
 from .outputs import (
+    ProducerStopUnconfirmed,
+    direct_output,
     install_angioeye_output,
     install_eyeflow_output,
     job_temp_root,
     prepare_processing_output,
 )
+
+
+class _ProducerFailed(Exception):
+    """Trigger rollback without losing the child process exit code."""
 
 
 def run_processing_jobs(
@@ -30,7 +36,9 @@ def run_processing_jobs(
     for job in jobs:
         if on_job is not None:
             on_job(job)
-        if job.acquisition_id in failed_acquisitions:
+        if job.acquisition_id in failed_acquisitions or (
+            job.stage == "ae_postprocess" and failed_acquisitions
+        ):
             on_log(f"[SKIP] {job.description}: upstream stage failed.")
             continue
 
@@ -38,32 +46,23 @@ def run_processing_jobs(
 
         try:
             prepare_processing_output(job, on_log)
-        except Exception as exc:  # noqa: BLE001
+            on_log(f"[CMD] {format_command(job.command)}")
+            with direct_output(job):
+                result = run_single_job(job, on_log)
+                if not result.succeeded:
+                    raise _ProducerFailed
+                if job.stage == "ef":
+                    install_eyeflow_output(job, on_log)
+                elif job.stage == "ae":
+                    install_angioeye_output(job, on_log)
+        except ProducerStopUnconfirmed:
+            raise  # Abort the queue while a writer may still be active.
+        except _ProducerFailed:
+            pass  # The original result contains the exit code.
+        except Exception as exc:
+            on_log(f"[FAIL] Could not publish {job.description}: {exc}")
             result = JobResult(job=job, returncode=1)
-            results.append(result)
-            failed_acquisitions.add(job.acquisition_id)
-            on_log(f"[FAIL] Could not prepare {job.description}: {exc}")
-            continue
-
-        on_log(f"[CMD] {format_command(job.command)}")
-        result = run_single_job(job, on_log)
         results.append(result)
-
-        if result.succeeded and job.stage == "ef":
-            try:
-                install_eyeflow_output(job, on_log)
-            except Exception as exc:  # noqa: BLE001
-                on_log(f"[FAIL] Could not install EyeFlow output: {exc}")
-                result = JobResult(job=job, returncode=1)
-                results[-1] = result
-
-        if result.succeeded and job.stage == "ae":
-            try:
-                install_angioeye_output(job, on_log)
-            except Exception as exc:  # noqa: BLE001
-                on_log(f"[FAIL] Could not install AngioEye output: {exc}")
-                result = JobResult(job=job, returncode=1)
-                results[-1] = result
 
         if result.succeeded:
             on_log(f"[OK] {job.description}")
@@ -83,16 +82,14 @@ def format_command(command: Sequence[str]) -> str:
 def run_single_job(job: ProcessingJob, on_log: Callable[[str], None]) -> JobResult:
     temp_root = job_temp_root(job)
     if temp_root is not None:
-        if temp_root.exists():
-            shutil.rmtree(temp_root)
-        temp_root.mkdir(parents=True, exist_ok=True)
+        temp_root.mkdir(parents=True, exist_ok=False)
 
     runtime_stage = "ae" if job.stage == "ae_postprocess" else job.stage
     env = runtime_environment(runtime_stage)
     env["PYTHONUNBUFFERED"] = "1"
 
     try:
-        process = subprocess.Popen(
+        with running_producer(
             list(job.command),
             cwd=str(job.cwd),
             stdout=subprocess.PIPE,
@@ -100,12 +97,16 @@ def run_single_job(job: ProcessingJob, on_log: Callable[[str], None]) -> JobResu
             stdin=subprocess.DEVNULL,
             bufsize=0,
             env=env,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        ) as process:
+            return _read_process(job, process, on_log)
     except FileNotFoundError:
         on_log(f"[FAIL] Command not found: {job.command[0]}")
         return JobResult(job=job, returncode=127)
 
+
+def _read_process(
+    job: ProcessingJob, process: subprocess.Popen, on_log: Callable[[str], None]
+) -> JobResult:
     assert process.stdout is not None
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buffer = ""

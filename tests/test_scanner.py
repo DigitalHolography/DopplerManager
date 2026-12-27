@@ -4,22 +4,28 @@ from pathlib import Path
 import h5py
 
 from doppler_manager.scan import ScanOptions, holo_filter_ids_from_text, scan_root
+from h5_fixtures import write_product
 
 
 def _write(path: Path, content: bytes = b"x") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
+    if path.suffix == ".h5" and content == b"x":
+        write_product(path)
+    else:
+        path.write_bytes(content)
 
 
 def _write_h5(path: Path, app_versions: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(path, "w") as handle:
+    write_product(path)
+    with h5py.File(path, "a") as handle:
         handle.create_dataset("/app_versions", data=json.dumps(app_versions))
 
 
 def _write_hd_h5(path: Path, version: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(path, "w") as handle:
+    write_product(path)
+    with h5py.File(path, "a") as handle:
         handle.create_dataset("/HD_version", data=version)
 
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+from doppler_manager.integrity import expected_h5_name
 from doppler_manager.models import AcquisitionResult
 
 from doppler_manager.processing.apps.angioeye import angioeye_temp_root, build_angioeye_job
@@ -26,6 +28,7 @@ from .constants import PROCESSING_STAGES
 from .models import ProcessingJob
 from .paths import (
     acquisition_dir,
+    preferred_stage_h5,
     require_file,
     require_stage_h5,
     safe_resolve,
@@ -59,6 +62,8 @@ def processing_stages_for_acquisition(
     *,
     only_incomplete: bool = False,
 ) -> list[str]:
+    if acquisition.ambiguous:
+        return []
     selected_stage_set = set(stages)
     invalid_stages = selected_stage_set - set(PROCESSING_STAGES)
     if invalid_stages:
@@ -66,15 +71,19 @@ def processing_stages_for_acquisition(
             f"Unknown processing stage(s): {', '.join(sorted(invalid_stages))}"
         )
 
-    return [
-        stage
-        for stage in PROCESSING_STAGES
-        if stage in selected_stage_set
-        and (
-            not only_incomplete
-            or stage_needs_processing(acquisition, stage)
+    # When a selected input must be rebuilt, selected consumers must be
+    # refreshed too. A structurally valid old mask can describe a different render.
+    needed: list[str] = []
+    for stage in PROCESSING_STAGES:
+        if stage not in selected_stage_set:
+            continue
+        upstream_changed = (
+            (stage == "dv" and "hd" in needed)
+            or (stage == "ef" and ("hd" in needed or "dv" in needed))
         )
-    ]
+        if not only_incomplete or upstream_changed or stage_needs_processing(acquisition, stage):
+            needed.append(stage)
+    return needed
 
 
 def build_processing_jobs(
@@ -97,7 +106,13 @@ def build_processing_jobs(
             f"Unknown processing stage(s): {', '.join(sorted(invalid_stages))}"
         )
 
-    by_id = {acquisition.acquisition_id: acquisition for acquisition in acquisitions}
+    by_id = {}
+    selected = set(selected_ids)
+    for acquisition in acquisitions:
+        name = acquisition.acquisition_id
+        if name in selected and (name in by_id or acquisition.ambiguous):
+            raise ValueError(f"Ambiguous acquisition {name}. Select one source path.")
+        by_id[name] = acquisition
     missing_ids = [
         acquisition_id for acquisition_id in selected_ids if acquisition_id not in by_id
     ]
@@ -132,6 +147,7 @@ def build_processing_jobs(
     if "hd" in needed_stage_set:
         if hd_settings_path is None:
             raise ValueError("Select a HoloDoppler settings JSON file.")
+        hd_settings_path = safe_resolve(hd_settings_path)
         if not hd_settings_path.is_file():
             raise FileNotFoundError(
                 f"HoloDoppler settings file not found: {hd_settings_path}"
@@ -147,6 +163,14 @@ def build_processing_jobs(
         if "ae" in needed_stage_set
         else None
     )
+
+    def input_product(name: str, stage: str) -> tuple[str, Path]:
+        acquisition = by_id[name]
+        if stage in stages_by_acquisition[name]:
+            parent = acquisition_dir(acquisition, source_holo_path(acquisition))
+            folder = stage_output_dir(parent, name, stage)
+            return stage, folder / "h5" / expected_h5_name(name, stage)
+        return stage, preferred_stage_h5(acquisition, stage)
 
     jobs: list[ProcessingJob] = []
     for acquisition_id in selected_ids:
@@ -173,17 +197,11 @@ def build_processing_jobs(
 
         if "dv" in acquisition_stage_set:
             require_file(holo_path, acquisition_id, "source .holo")
-            if "hd" not in acquisition_stage_set:
-                require_stage_h5(acquisition, "hd")
             destination = stage_output_dir(acquisition_root, acquisition_id, "dv")
             jobs.append(build_dopplerview_job(acquisition_id, holo_path, destination))
 
         if "ef" in acquisition_stage_set:
             require_file(holo_path, acquisition_id, "source .holo")
-            if "hd" not in acquisition_stage_set:
-                require_stage_h5(acquisition, "hd")
-            if "dv" not in acquisition_stage_set:
-                require_stage_h5(acquisition, "dv")
             assert eyeflow_pipeline_file is not None
             temp_root = eyeflow_temp_root(cache_dir, acquisition_id)
             destination = stage_output_dir(acquisition_root, acquisition_id, "ef")
@@ -250,4 +268,12 @@ def build_processing_jobs(
                 )
             )
 
+    # Record both cached and newly produced inputs for a final check at launch.
+    dependencies = {"dv": ("hd",), "ef": ("hd", "dv")}
+    for index, job in enumerate(jobs):
+        if job.stage in dependencies:
+            inputs = tuple(
+                input_product(job.acquisition_id, stage) for stage in dependencies[job.stage]
+            )
+            jobs[index] = replace(job, input_products=inputs)
     return jobs

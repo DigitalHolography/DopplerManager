@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from doppler_manager.integrity import expected_h5_name, transaction_path, validate_h5
 from doppler_manager.models import AcquisitionResult
 
 from .constants import STAGE_OUTPUT_SUFFIXES
@@ -17,9 +18,12 @@ def source_holo_path(acquisition: AcquisitionResult) -> Path:
 
 
 def acquisition_dir(acquisition: AcquisitionResult, holo_path: Path) -> Path:
-    if acquisition.acquisition_dir is not None:
-        return Path(acquisition.acquisition_dir.path)
-    return holo_path.with_suffix("")
+    root = holo_path.with_suffix("")
+    if root.is_symlink() or (
+        acquisition.acquisition_dir and Path(acquisition.acquisition_dir.path) != root
+    ):
+        raise ValueError(f"Acquisition directory does not match {holo_path}")
+    return root
 
 
 def require_file(path: Path, acquisition_id: str, label: str) -> None:
@@ -28,36 +32,51 @@ def require_file(path: Path, acquisition_id: str, label: str) -> None:
 
 
 def require_stage_h5(acquisition: AcquisitionResult, stage: str) -> None:
-    result = acquisition.stages[stage]
-    if not any(Path(file_ref.path).is_file() for file_ref in result.h5_files):
-        raise FileNotFoundError(
-            f"{acquisition.acquisition_id}: {stage.upper()} .h5 file is required "
-            "before running downstream stages."
-        )
+    if stage == "ae":
+        if not any(Path(file.path).is_file() for file in acquisition.stages[stage].h5_files):
+            raise FileNotFoundError(
+                f"{acquisition.acquisition_id}: AE .h5 file is required before running downstream stages."
+            )
+        return
+    preferred_stage_h5(acquisition, stage)
 
 
 def stage_needs_processing(acquisition: AcquisitionResult, stage: str) -> bool:
     result = acquisition.stages.get(stage)
-    if result is None:
+    if result is None or result.status != "complete":
         return True
-    return result.status != "complete"
+    if stage == "ae":
+        return False
+    try:
+        preferred_stage_h5(acquisition, stage)
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def preferred_stage_h5(acquisition: AcquisitionResult, stage: str) -> Path:
+    """Recheck the file immediately before reuse, including on cached scans."""
+    name = expected_h5_name(acquisition.acquisition_id, stage)
     result = acquisition.stages[stage]
-    h5_paths = [Path(file_ref.path) for file_ref in result.h5_files]
-    existing_h5_paths = [path for path in h5_paths if path.is_file()]
-    if not existing_h5_paths:
+    candidates = [Path(file.path) for file in result.h5_files if file.name == name]
+    if not candidates or not candidates[0].is_file():
         raise FileNotFoundError(
             f"{acquisition.acquisition_id}: {stage.upper()} .h5 file is required "
             "before running downstream stages."
         )
-
-    expected_name = f"{acquisition.acquisition_id}_{stage.upper()}.h5"
-    for path in existing_h5_paths:
-        if path.name == expected_name:
-            return path
-    return existing_h5_paths[0]
+    if len(candidates) != 1 or acquisition.ambiguous or result.status == "error":
+        raise ValueError(f"Unusable or ambiguous {stage.upper()} output for {acquisition.acquisition_id}")
+    path = candidates[0]
+    directory = stage_output_dir(
+        acquisition_dir(acquisition, source_holo_path(acquisition)), acquisition.acquisition_id, stage
+    )
+    if path.parent != directory / "h5" and not (stage == "ae" and path.parent == directory):
+        raise ValueError(f"Unexpected {stage.upper()} output location: {path}")
+    if transaction_path(directory).exists() or directory.is_symlink() or path.is_symlink():
+        raise ValueError(f"Unfinished publication or unexpected link: {directory}")
+    if stage != "ae":
+        validate_h5(path, stage)
+    return path
 
 
 def expected_eyeflow_h5_path(acquisition_id: str, acquisition_dir: Path) -> Path:
@@ -96,8 +115,12 @@ def validate_stage_destination(job: ProcessingJob, destination: Path) -> None:
     expected_name = f"{job.acquisition_id}{suffix}"
     resolved_parent = safe_resolve(destination.parent)
     resolved_destination = safe_resolve(destination)
-    if destination.name != expected_name or resolved_destination.parent != resolved_parent:
-        raise RuntimeError(f"Refusing to delete unexpected stage output path: {destination}")
+    if (
+        destination.name != expected_name or resolved_destination.parent != resolved_parent
+        or destination.parent.name != job.acquisition_id or destination.parent.is_symlink()
+        or resolved_parent != safe_resolve(job.cwd / job.acquisition_id)
+    ):
+        raise RuntimeError(f"Refusing unexpected stage output path: {destination}")
 
 
 def safe_resolve(path: Path) -> Path:

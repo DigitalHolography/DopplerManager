@@ -84,6 +84,7 @@ class AcquisitionResult:
     status: str = "unknown"
     warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    ambiguous: bool = False
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)

@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Un
 
 import h5py
 
+from doppler_manager.integrity import expected_h5_name, transaction_path, validate_h5
 from doppler_manager.models import (
     AcquisitionResult,
     FileRef,
@@ -48,6 +49,8 @@ class Discovery:
     acquisition_dirs: Dict[str, Path] = field(default_factory=dict)
     stage_dirs: Dict[Tuple[str, str], Path] = field(default_factory=dict)
     listed_ids: Set[str] = field(default_factory=set)
+    locations: dict[str, set[Path]] = field(default_factory=dict)
+    conflicts: set[str] = field(default_factory=set)
     errors: List[str] = field(default_factory=list)
     visited_dirs: int = 0
     visited_entries: int = 0
@@ -90,6 +93,30 @@ def scan_root(root: Union[Path, str], options: Optional[ScanOptions] = None) -> 
     )
 
 
+def _record_source(discovery: Discovery, path: Path) -> None:
+    name = path.stem
+    previous = discovery.holo_by_id.setdefault(name, path)
+    if previous != path:
+        discovery.conflicts.add(name)
+    sibling = path.with_suffix("")
+    discovery.locations.setdefault(name, set()).add(sibling)
+    if sibling.is_dir():
+        discovery.acquisition_dirs.setdefault(name, sibling)
+
+
+def _record_stage(discovery: Discovery, name: str, stage: str, path: Path) -> None:
+    previous = discovery.stage_dirs.setdefault((name, stage), path)
+    if previous != path:
+        discovery.conflicts.add(name)
+    parent = path.parent
+    if parent.name == name:
+        discovery.acquisition_dirs.setdefault(name, parent)
+    else:
+        # Legacy flat layout, directly beside the .holo file.
+        parent = parent / name
+    discovery.locations.setdefault(name, set()).add(parent)
+
+
 def _discover(root: Path, options: ScanOptions) -> Discovery:
     discovery = Discovery(root=root)
     queue = deque([(root, 0)])
@@ -117,14 +144,19 @@ def _discover(root: Path, options: ScanOptions) -> Discovery:
                         continue
 
                     if is_dir:
+                        if name == ".doppler_cache" or (name.startswith(".dm-") and name.endswith(".pending")):
+                            continue
                         stage = _stage_from_dir_name(name)
                         if stage:
                             acquisition_id = name[: -len(STAGE_SUFFIXES[stage])]
                             if not holo_filter_allows(acquisition_id, options.holo_filter_ids):
                                 continue
-                            discovery.stage_dirs[(acquisition_id, stage)] = entry_path
-                            if entry_path.parent.name == acquisition_id:
-                                discovery.acquisition_dirs.setdefault(acquisition_id, entry_path.parent)
+                            # HoloDoppler's archive_old layout stores a previous
+                            # generation at <id>/archive/<id>_HD.
+                            if (stage == "hd" and current_dir.name == "archive"
+                                    and current_dir.parent.name == acquisition_id):
+                                continue
+                            _record_stage(discovery, acquisition_id, stage, entry_path)
                             continue
 
                         if name in options.skip_dirs:
@@ -137,10 +169,7 @@ def _discover(root: Path, options: ScanOptions) -> Discovery:
                         discovery.all_holo_paths.append(entry_path)
                         if not holo_filter_allows(entry_path.stem, options.holo_filter_ids):
                             continue
-                        discovery.holo_by_id[entry_path.stem] = entry_path
-                        sibling_dir = entry_path.with_suffix("")
-                        if sibling_dir.exists() and sibling_dir.is_dir():
-                            discovery.acquisition_dirs.setdefault(entry_path.stem, sibling_dir)
+                        _record_source(discovery, entry_path)
 
         except OSError as exc:
             discovery.errors.append(f"Unable to read: {current_dir} ({exc})")
@@ -174,10 +203,7 @@ def _scan_holo_filter_entries(root: Path, options: ScanOptions) -> ScanResult:
         discovered_id = resolved_holo_path.stem
         discovery.listed_ids.add(discovered_id)
         discovery.all_holo_paths.append(resolved_holo_path)
-        discovery.holo_by_id[discovered_id] = resolved_holo_path
-        sibling_dir = resolved_holo_path.with_suffix("")
-        if sibling_dir.exists() and sibling_dir.is_dir():
-            discovery.acquisition_dirs.setdefault(discovered_id, sibling_dir)
+        _record_source(discovery, resolved_holo_path)
 
     acquisition_ids = _candidate_ids(discovery, options)
     acquisitions = [
@@ -221,6 +247,18 @@ def _build_acquisition(
     discovery: Discovery,
     options: ScanOptions,
 ) -> AcquisitionResult:
+    locations = discovery.locations.get(acquisition_id, set())
+    if acquisition_id in discovery.conflicts or len(locations) > 1:
+        message = (
+            f"Ambiguous acquisition {acquisition_id}. Scan one site at a time or list "
+            f"one source path. Conflicting locations: {', '.join(sorted(map(str, locations)))}"
+        )
+        discovery.errors.append(message)
+        return AcquisitionResult(
+            acquisition_id=acquisition_id, ambiguous=True, status="error", errors=[message],
+            stages={stage: StageResult(stage, STAGE_LABELS[stage], status="error")
+                    for stage in STAGE_ORDER},
+        )
     source_holo_path = discovery.holo_by_id.get(acquisition_id)
     acquisition_dir_path = _resolve_acquisition_dir(acquisition_id, discovery, source_holo_path)
 
@@ -294,6 +332,18 @@ def _inspect_stage(
 ) -> StageResult:
     result = StageResult(code=stage, label=STAGE_LABELS[stage])
 
+    destination = stage_dir or (
+        acquisition_dir / f"{acquisition_id}{STAGE_SUFFIXES[stage]}" if acquisition_dir else None
+    )
+    if destination and (destination.is_symlink() or destination.parent.is_symlink()):
+        result.status = "error"
+        result.notes.append(f"Unexpected linked stage or acquisition folder at {destination}")
+        return result
+    if destination and transaction_path(destination).exists():
+        result.status = "error"
+        result.notes.append(f"Unfinished publication at {transaction_path(destination)}")
+        return result
+
     if stage_dir:
         result.stage_dir = FileRef.from_path(stage_dir, "directory")
 
@@ -330,7 +380,7 @@ def _stage_h5_paths(acquisition_id: str, stage: str, stage_dir: Optional[Path]) 
     else:
         candidates.extend(_direct_files(stage_dir / "h5", {".h5"}))
 
-    expected = _expected_h5_name(acquisition_id, stage)
+    expected = expected_h5_name(acquisition_id, stage)
     return _sort_preferred(candidates, expected)
 
 
@@ -427,18 +477,23 @@ def _stage_status(acquisition_id: str, stage: str, result: StageResult) -> str:
         result.notes.append("No usable .h5 file was detected for this stage.")
         return "partial"
 
-    expected_name = _expected_h5_name(acquisition_id, stage)
-    if any(file.name == expected_name for file in non_empty_h5):
+    expected_name = expected_h5_name(acquisition_id, stage)
+    matches = [file for file in non_empty_h5 if file.name == expected_name]
+    if stage == "ae" and matches:
+        return "complete"
+    if len(matches) > 1:
+        result.notes.append(f"Ambiguous output: multiple copies of {expected_name}.")
+        return "error"
+    if matches:
+        try:
+            validate_h5(Path(matches[0].path), stage)
+        except ValueError as exc:
+            result.notes.append(str(exc))
+            return "error"
         return "complete"
 
     result.notes.append(f"A .h5 file is present, but the expected name is {expected_name}.")
     return "warning"
-
-
-def _expected_h5_name(acquisition_id: str, stage: str) -> str:
-    if stage == "hd":
-        return f"{acquisition_id}_HD_output.h5"
-    return f"{acquisition_id}{STAGE_SUFFIXES[stage]}.h5"
 
 
 def _apply_pipeline_consistency(acquisition: AcquisitionResult) -> None:
@@ -638,7 +693,7 @@ def _read_h5_app_versions(path: Path, stage: str) -> Optional[Dict[str, Any]]:
             if dataset is None:
                 return None
             value: Any = dataset[()]
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
         return None
 
     try:

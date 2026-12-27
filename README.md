@@ -64,12 +64,31 @@ Each acquisition has a global status and one status per stage:
 | ------------- | ----------------------------------------------------------------------------------------- |
 | `not_started` | No artifact was recognized for the stage                                                  |
 | `partial`     | The stage exists, but no usable `.h5` file was found                                      |
-| `complete`    | The expected `.h5` file exists and is not empty                                           |
+| `complete`    | The expected HDF5 passes structural checks and reports no incomplete run                    |
 | `warning`     | The stage needs review: unexpected `.h5` name or missing source |
 | `error`       | A blocking issue was detected, especially an empty `.h5` file                             |
 | `unknown`     | The state could not be determined                                                         |
 
 The global status is derived from stage statuses, warnings, and errors.
+
+Manager quarantines IDs found at conflicting source or stage locations. A quarantined
+row has no assigned products and cannot be scheduled, even in rerun mode. Scan one
+site or supply one explicit source path to disambiguate. All discovered source paths
+remain in the inventory.
+
+The processing chain requires matching, nonempty HD moment volumes (0–2, including
+legacy M0–M2 aliases), paired DV retinal artery and vein masks of the same size, and
+numeric data in recognized EF analysis groups. These checks also run when version
+display is disabled. AE retains its existing file checks. Optional upstream stages may be absent from an inventory.
+An explicit unsuccessful run, mismatched HD batch counts, DV report failure, or
+failed or skipped EF pipeline or variant prevents completion. A skipped pipeline
+can reflect missing optional inputs. Check the recorded pipeline status and select
+only the pipelines supported by the recording before rerunning. Older files without run metadata
+can pass structural checks. This cannot prove that a legacy run finished, every chunk
+is readable, or a biomarker is scientifically usable. A standalone render without
+the required moment volumes is outside this processing chain. In incomplete-only
+mode, rebuilding an HD or DV input also refreshes selected DV and EF consumers.
+Unselected stages are never added automatically.
 
 ## User Interface
 
@@ -249,7 +268,19 @@ The application always enforces this execution order:
 HD -> DV -> EF -> AE
 ```
 
-Before rerunning a stage, the application deletes only the expected result folder for the selected acquisition and stage, for example `<id>/<id>_EF`. After execution, it automatically scans again and keeps the latest logs in the interface.
+Manager validates HD, DV and EF replacements before accepting them. HD and DV write to fixed
+locations, so Manager moves the old folder to an adjacent reservation before launch,
+preserving local DV settings. Manager stages the temporary EF result
+beside its destination before swapping. A failed launch, cancellation,
+nonzero exit or invalid HDF5 restores the previous result. The interface refreshes
+the scan after execution.
+
+If Manager cannot verify that all writers have stopped, it halts the queue.
+After an abrupt shutdown, an unconfirmed stop or a storage failure, a `.dm-<id>_<stage>.pending` directory
+blocks reuse. Confirm the producer has stopped, preserve any incomplete output
+separately, and restore the `previous` folder to the normal stage path if present.
+Inspect and move the reservation out of the scan tree before refreshing. Never
+remove an active reservation. Use the standard output locations in HD settings.
 
 Default commands:
 
